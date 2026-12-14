@@ -18,11 +18,11 @@ Maintained fork of Photino.Blazor.</Description>
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebView" Version="10.0.15" />
+		<PackageReference Include="Microsoft.AspNetCore.Components.WebView" Version="10.0.16" />
 	</ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebView" Version="11.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(PhotinoX_UseLocalProjects)' != 'true'">
