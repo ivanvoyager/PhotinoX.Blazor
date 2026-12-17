@@ -201,6 +201,28 @@ public sealed class PhotinoSynchronizationContextTests
     }
 
     [TestMethod]
+    public void InvokeWithoutSynchronizationContext_DoesNotCaptureAmbientContext()
+    {
+        var previous = SynchronizationContext.Current;
+        var context = new CountingSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(context);
+
+        try
+        {
+            PhotinoBlazorWindow.InvokeWithoutSynchronizationContext(static async () =>
+            {
+                await Task.Yield();
+            }).AsTask().WaitAsync(s_timeout).GetAwaiter().GetResult();
+
+            Assert.AreEqual(0, context.PostCount);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [TestMethod]
     public void CreateCopy_CheckAccess_UsesContextInstanceIdentity()
     {
         var dispatcher = new PhotinoDispatcher();
@@ -217,5 +239,16 @@ public sealed class PhotinoSynchronizationContextTests
         Assert.IsTrue(originalAccess);
         // Open question for 5.7.0: this pins the current identity check behaviour.
         Assert.IsFalse(copyAccess);
+    }
+
+    private sealed class CountingSynchronizationContext : SynchronizationContext
+    {
+        public int PostCount;
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref PostCount);
+            base.Post(d, state);
+        }
     }
 }
