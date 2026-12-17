@@ -186,7 +186,11 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
         try
         {
-            await WebViewManager.DisposeAsync().ConfigureAwait(false);
+            // The closed handler runs on the dispatcher thread while the application run
+            // context is current. Clearing it for the synchronous start of the framework
+            // disposal keeps its internal awaits from capturing a context that is invalidated
+            // when the native loop exits.
+            await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
         }
         finally
         {
