@@ -5,7 +5,7 @@ on:
   push:
     branches: [ master ]
   pull_request:
-    branches: [ master ]
+    branches: [ master, develop ]
 
 jobs:
   build:
@@ -45,3 +45,26 @@ jobs:
         with:
           name: photinox-blazor-snupkg
           path: artifacts/*.snupkg
+
+  test-macos:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Restore tests
+        run: dotnet restore tests/PhotinoX.Blazor.Tests.csproj --nologo
+
+      - name: Build tests
+        run: dotnet build tests/PhotinoX.Blazor.Tests.csproj -c Release --no-restore --nologo -warnaserror
+
+      - name: Test synchronization context
+        run: dotnet test tests/PhotinoX.Blazor.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~PhotinoSynchronizationContextTests"
