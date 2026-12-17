@@ -1,6 +1,8 @@
 ﻿using Photino.Blazor;
 using Photino.NET;
 
+using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
+
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
@@ -11,7 +13,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_AsyncActionWithYield_Completes()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         var callbackStarted = false;
         var callbackCompleted = false;
@@ -32,7 +34,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_AsyncFunctionWithYield_ReturnsResult()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         var result = await context.InvokeAsync(async () =>
         {
@@ -46,7 +48,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_AsyncContinuation_IsSerializedWithQueuedWork()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
         var executionOrder = new List<string>();
 
         var firstTask = context.InvokeAsync(async () =>
@@ -77,7 +79,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_ExceptionAfterYield_FaultsReturnedTask()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         var task = context.InvokeAsync(async () =>
         {
@@ -95,7 +97,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_CancellationAfterYield_CancelsReturnedTask()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         using var cancellationTokenSource = new CancellationTokenSource();
         var token = cancellationTokenSource.Token;
@@ -116,7 +118,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_SynchronouslyCompletedTask_Completes()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         var callbackInvoked = false;
 
@@ -135,7 +137,7 @@ public sealed class PhotinoSynchronizationContextTests
     [TestMethod]
     public async Task InvokeAsync_SynchronouslyCompletedFunction_ReturnsResult()
     {
-        var context = new PhotinoSynchronizationContext(new PhotinoDispatcher());
+        var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
 
         var task = context.InvokeAsync(() => Task.FromResult(42));
 
@@ -143,5 +145,77 @@ public sealed class PhotinoSynchronizationContextTests
 
         Assert.AreEqual(42, result);
         Assert.IsTrue(task.IsCompletedSuccessfully);
+    }
+
+    [TestMethod]
+    public void InvokeAsync_RestoresPreviousSynchronizationContext()
+    {
+        var previous = SynchronizationContext.Current;
+        var baseContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(baseContext);
+
+        try
+        {
+            var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
+            SynchronizationContext? observed = null;
+
+            context.InvokeAsync(() => observed = SynchronizationContext.Current).GetAwaiter().GetResult();
+
+            Assert.AreSame(context, observed);
+            Assert.AreSame(baseContext, SynchronizationContext.Current);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [TestMethod]
+    public void InvokeAsync_AsyncContinuation_IsNestedInBaseContext()
+    {
+        var previous = SynchronizationContext.Current;
+        var baseContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(baseContext);
+
+        try
+        {
+            var context = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
+            SynchronizationContext? startup = null;
+            SynchronizationContext? afterYield = null;
+
+            context.InvokeAsync(async () =>
+            {
+                startup = SynchronizationContext.Current;
+                await Task.Yield();
+                afterYield = SynchronizationContext.Current;
+            }).GetAwaiter().GetResult();
+
+            Assert.AreSame(context, startup);
+            Assert.AreSame(context, afterYield);
+            Assert.AreSame(baseContext, SynchronizationContext.Current);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [TestMethod]
+    public void CreateCopy_CheckAccess_UsesContextInstanceIdentity()
+    {
+        var dispatcher = new PhotinoDispatcher();
+        var context = new PhotinoBlazorSynchronizationContext(dispatcher);
+        var rendererDispatcher = new PhotinoBlazorDispatcher(context);
+        var copy = (PhotinoBlazorSynchronizationContext)context.CreateCopy();
+
+        bool originalAccess = false;
+        bool copyAccess = true;
+
+        context.InvokeAsync(() => originalAccess = rendererDispatcher.CheckAccess()).GetAwaiter().GetResult();
+        copy.InvokeAsync(() => copyAccess = rendererDispatcher.CheckAccess()).GetAwaiter().GetResult();
+
+        Assert.IsTrue(originalAccess);
+        // Open question for 5.7.0: this pins the current identity check behaviour.
+        Assert.IsFalse(copyAccess);
     }
 }
