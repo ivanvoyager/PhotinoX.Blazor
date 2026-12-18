@@ -17,7 +17,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MudBlazor" Version="9.14.0" />
+    <PackageReference Include="MudBlazor" Version="9.16.0" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
@@ -47,8 +47,29 @@
 
   <ItemGroup>
     <EmbeddedResource Include="wwwroot\**" />
-    <EmbeddedResource Include="..\Common\bin\Release\$(TargetFramework)\publish\**" />
+    <!-- Common builds for net8.0 only; keep the path independent of the sample TFM. -->
+    <EmbeddedResource Include="..\Common\bin\Release\net8.0\publish\**" />
+    <EmbeddedResource Remove="..\Common\bin\Release\net8.0\publish\*.*" />
   </ItemGroup>
+
+  <!-- Microsoft.AspNetCore.Components.WebView 10+ ships blazor.webview.js and blazor.modules.json
+       as static web assets instead of embedding them into the WebView assembly. Include the resolved
+       static web assets in the embedded files manifest so ManifestEmbeddedFileProvider can serve them
+       from a self-contained executable. -->
+  <Target Name="_EmbedBlazorWebViewStaticAssets" BeforeTargets="_CalculateEmbeddedFilesManifestInputs" DependsOnTargets="ResolveStaticWebAssetsInputs">
+    <ItemGroup>
+      <_BlazorWebViewScript Include="@(StaticWebAsset)" Condition="('%(StaticWebAsset.BasePath)' == '/' And '%(StaticWebAsset.RelativePath)' == '_framework/blazor.webview#[.{fingerprint}]?.js') Or ('%(StaticWebAsset.BasePath)' == '_framework' And '%(StaticWebAsset.RelativePath)' == 'blazor.webview#[.{fingerprint}]?.js')">
+        <Link>wwwroot\_framework\blazor.webview.js</Link>
+      </_BlazorWebViewScript>
+
+      <_BlazorWebViewModules Include="@(StaticWebAsset)" Condition="'%(StaticWebAsset.BasePath)' == '/' And ('%(StaticWebAsset.RelativePath)' == '_framework/blazor.modules#[.{fingerprint}]?.json' Or '%(StaticWebAsset.RelativePath)' == '_framework/blazor#[.{fingerprint}]?.modules.json')">
+        <Link>wwwroot\_framework\blazor.modules.json</Link>
+      </_BlazorWebViewModules>
+
+      <EmbeddedResource Include="@(_BlazorWebViewScript)" />
+      <EmbeddedResource Include="@(_BlazorWebViewModules)" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <Content Update="wwwroot\**">

@@ -14,7 +14,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="MudBlazor" Version="9.2.0" />
+        <PackageReference Include="MudBlazor" Version="9.16.0" />
     </ItemGroup>
 
 </Project>
