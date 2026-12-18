@@ -1,6 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
+    <!-- The Microsoft.NET.Sdk.Web framework reference prunes Microsoft.Extensions.FileProviders.Embedded
+         for net8.0/net9.0 together with its build targets, so the embedded files manifest is not generated.
+         Keep the package build assets so GenerateEmbeddedFilesManifest works on every target framework. -->
+    <RestoreEnablePackagePruning>false</RestoreEnablePackagePruning>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ApplicationIcon>wwwroot/favicon.ico</ApplicationIcon>
