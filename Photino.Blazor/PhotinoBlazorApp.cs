@@ -244,6 +244,8 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <para>
     /// On Windows, the underlying Photino application runs native window initialization and the message loop
     /// on an STA thread when the calling thread is not an STA thread.
+    /// On macOS and Linux, this method must be called on the process main thread; calling it from another
+    /// thread throws an <see cref="InvalidOperationException"/> before native initialization.
     /// </para>
     /// <para>
     /// This method does not dispose the application after the message loop exits.
@@ -251,6 +253,10 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// </para>
     /// </remarks>
     /// <returns>The application exit code.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is already running, or when the method is called from a non-main
+    /// thread on macOS or Linux.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">
     /// Thrown when the application has already been disposed.
     /// </exception>
@@ -263,6 +269,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
 
         try
         {
+            PhotinoApplication.VerifyMainThread();
             MainBlazorWindow.Start();
             Debug.Assert(!MainBlazorWindow.Window.IsInitialized);
             return _app.Run(MainBlazorWindow.Window);

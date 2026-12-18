@@ -178,6 +178,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// <remarks>
     /// On Windows, the calling thread must be an STA thread. Use <see cref="PhotinoBlazorApp.Run"/>
     /// to run the main application window with automatic STA thread handling.
+    /// On macOS and Linux, initial native window creation must run on the process main thread.
     /// </remarks>
     public void Show()
     {

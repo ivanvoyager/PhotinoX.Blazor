@@ -89,6 +89,8 @@ internal static class Program
 
 On Windows, `PhotinoApplication.Run()` performs native window initialization and runs the message loop on an STA thread when the calling thread is not an STA thread. This allows `PhotinoBlazorApp` to be used from an asynchronous `Main` method.
 
+On macOS and Linux, call `PhotinoBlazorApp.Run()` on the process main thread. Calling it from another thread throws `InvalidOperationException` before native initialization.
+
 ## Application builder
 
 `PhotinoBlazorAppBuilder` is a Blazor facade over `PhotinoAppBuilder`.
@@ -540,6 +542,7 @@ External URLs should only be loaded inside the WebView when the content is trust
 `PhotinoBlazorWindow.Show()` starts the Blazor renderer and shows the native window on the current thread.
 
 On Windows, the current thread must be an STA thread when `Show()` initializes the native window for the first time.
+On macOS and Linux, the current thread must be the process main thread when `Show()` initializes the native window for the first time.
 
 For the main window, use:
 
@@ -547,7 +550,7 @@ For the main window, use:
 app.Run();
 ```
 
-`PhotinoBlazorApp.Run()` delegates native window creation and message-loop execution to `PhotinoApplication.Run()`, which provides automatic STA handling on Windows.
+`PhotinoBlazorApp.Run()` delegates native window creation and message-loop execution to `PhotinoApplication.Run()`, which provides automatic STA handling on Windows and requires the process main thread on macOS and Linux.
 
 Secondary windows should be created and shown on the application UI thread. Use `PhotinoBlazorApp.Dispatcher` when window operations originate from another thread.
 
