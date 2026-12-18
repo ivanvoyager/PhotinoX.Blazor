@@ -47,7 +47,10 @@ jobs:
           path: artifacts/*.snupkg
 
   test-macos:
-    runs-on: macos-latest
+    # macos-15-intel: the arm64 hosted pool (macos-15, macos-26, macos-latest) is heavily
+    # oversubscribed since macos-latest moved to macOS 26 arm64, so the x64 macOS 15 image
+    # starts promptly. These synchronization context tests are managed and not architecture-specific.
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
