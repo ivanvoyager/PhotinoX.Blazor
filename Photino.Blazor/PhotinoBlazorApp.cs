@@ -127,8 +127,8 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         {
             window
                 .SetTitle("PhotinoX.Blazor App")
-                .SetWidth(1000)
-                .SetHeight(900)
+                .SetWidth(960)
+                .SetHeight(600)
                 .Center();
 
             if (settings is not null)

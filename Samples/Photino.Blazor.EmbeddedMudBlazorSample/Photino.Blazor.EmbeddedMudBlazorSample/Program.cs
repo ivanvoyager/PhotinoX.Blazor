@@ -24,7 +24,6 @@ internal static class Program
         appBuilder.ConfigureMainWindow(window =>
         {
             window
-                .SetSize(1400, 800)
                 .SetLogVerbosity(0)
                 .SetIconFile(iconPath)
                 .SetTitle("Photino.Blazor Embedded MudBlazor Sample");
