@@ -246,10 +246,10 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
         try
         {
+            RootComponents.Validate();
+
             foreach (var component in RootComponents)
             {
-                component.Validate();
-
                 var parameters = component.Parameters is null
                     ? ParameterView.Empty
                     : ParameterView.FromDictionary(component.Parameters);

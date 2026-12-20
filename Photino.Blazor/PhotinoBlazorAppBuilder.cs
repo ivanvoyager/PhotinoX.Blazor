@@ -157,8 +157,7 @@ public sealed partial class PhotinoBlazorAppBuilder
         if (RootComponents.Count == 0)
             ThrowRootComponentsNotConfigured();
 
-        foreach (var component in RootComponents)
-            component.Validate();
+        RootComponents.Validate();
 
         var app = _appBuilder.Build();
         try

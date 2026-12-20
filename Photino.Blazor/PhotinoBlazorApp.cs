@@ -215,9 +215,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <returns>A configured Photino Blazor window.</returns>
     public PhotinoBlazorWindow CreateWindow<TComponent>(string selector, IDictionary<string, object?>? parameters = null, string? configurationName = null, Action<PhotinoWindow>? configure = null) where TComponent : IComponent
     {
-        var window = CreateWindow(configurationName, configure);
-        window.RootComponents.Add<TComponent>(selector, parameters);
-        return window;
+        return CreateWindowWithComponent(typeof(TComponent), selector, parameters, configurationName, configure);
     }
 
     /// <summary>
@@ -232,8 +230,20 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="componentType"/> is <see langword="null"/>.</exception>
     public PhotinoBlazorWindow CreateWindow(Type componentType, string selector, IDictionary<string, object?>? parameters = null, string? configurationName = null, Action<PhotinoWindow>? configure = null)
     {
+        return CreateWindowWithComponent(componentType, selector, parameters, configurationName, configure);
+    }
+
+    private PhotinoBlazorWindow CreateWindowWithComponent(
+        Type componentType,
+        string selector,
+        IDictionary<string, object?>? parameters,
+        string? configurationName,
+        Action<PhotinoWindow>? configure)
+    {
+        var component = RootComponentsCollection.CreateComponent(componentType, selector, parameters);
+
         var window = CreateWindow(configurationName, configure);
-        window.RootComponents.Add(componentType, selector, parameters);
+        window.RootComponents.Add(component);
         return window;
     }
 

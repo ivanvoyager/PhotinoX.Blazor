@@ -32,6 +32,18 @@ public sealed class RootComponentsCollection : ObservableCollection<RootComponen
     /// <param name="parameters">Optional component parameters.</param>
     public void Add(Type componentType, string selector, IDictionary<string, object?>? parameters = null)
     {
+        Add(CreateComponent(componentType, selector, parameters));
+    }
+
+    /// <summary>
+    /// Creates and validates a root component description without adding it to the collection.
+    /// </summary>
+    /// <param name="componentType">The Blazor component type.</param>
+    /// <param name="selector">The CSS selector that identifies where the component is rendered in the host page.</param>
+    /// <param name="parameters">Optional component parameters.</param>
+    /// <returns>The validated root component description.</returns>
+    internal static RootComponent CreateComponent(Type componentType, string selector, IDictionary<string, object?>? parameters = null)
+    {
         ArgumentNullException.ThrowIfNull(componentType);
 
         var component = new RootComponent
@@ -42,6 +54,22 @@ public sealed class RootComponentsCollection : ObservableCollection<RootComponen
         };
 
         component.Validate();
-        Add(component);
+        return component;
+    }
+
+    /// <summary>
+    /// Validates all root components and rejects duplicate selectors before any component is attached.
+    /// </summary>
+    internal void Validate()
+    {
+        var selectors = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var component in this)
+        {
+            component.Validate();
+
+            if (!selectors.Add(component.Selector))
+                throw new InvalidOperationException($"There is already a root component with selector '{component.Selector}'.");
+        }
     }
 }

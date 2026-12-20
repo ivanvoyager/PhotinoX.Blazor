@@ -157,5 +157,26 @@ public sealed class PhotinoBlazorAppBuilderTests
         Assert.AreEqual("RootComponent requires Selector.", exception.Message);
     }
 
+    [TestMethod]
+    public void Build_ThrowsWhenRootComponentSelectorsAreDuplicated()
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.RootComponents.Add(new RootComponent
+        {
+            ComponentType = typeof(TestComponent),
+            Selector = "#app"
+        });
+        builder.RootComponents.Add(new RootComponent
+        {
+            ComponentType = typeof(TestComponent),
+            Selector = "#app"
+        });
+
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+        Assert.AreEqual("There is already a root component with selector '#app'.", exception.Message);
+    }
+
     private sealed class TestComponent : ComponentBase;
 }
