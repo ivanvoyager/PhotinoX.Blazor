@@ -57,7 +57,15 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// </summary>
     public RootComponentsCollection RootComponents { get; }
 
+    /// <summary>
+    /// Gets the WebView manager for this Blazor window.
+    /// </summary>
     internal PhotinoWebViewManager WebViewManager { get; }
+
+    /// <summary>
+    /// Gets the window-scoped service provider.
+    /// </summary>
+    internal PhotinoWindowServiceProvider WindowServices => _services;
 
     /// <summary>
     /// Occurs before the Blazor WebView loads a top-level URL.
@@ -113,6 +121,17 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         TryOpenExternally(e.Uri);
     }
 
+    /// <summary>
+    /// Tries to open the URI using the operating system's default handler.
+    /// </summary>
+    /// <param name="uri">The URI to open externally.</param>
+    /// <returns>
+    /// <see langword="true"/> if the URI scheme is allowed and the process was started; otherwise, <see langword="false"/>.
+    /// </returns>
+    /// <remarks>
+    /// Only schemes in <see cref="PhotinoBlazorOptions.ExternalUriSchemes"/> may leave the WebView. Shell execution
+    /// can run executables and registered protocol handlers, so other schemes are refused and logged.
+    /// </remarks>
     private bool TryOpenExternally(Uri uri)
     {
         // Shell execution runs whatever the OS associates with the URI (executables for file:, protocol handlers
@@ -170,6 +189,13 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         }
     }
 
+    /// <summary>
+    /// Resolves <see cref="PhotinoWindow.StartUrl"/> against the application base URI, records the startup
+    /// navigation URI, and starts navigation.
+    /// </summary>
+    /// <remarks>
+    /// The recorded URI lets the first matching navigation bypass the UrlLoading policy only once.
+    /// </remarks>
     internal void NavigateToStartUrl()
     {
         var startUrl = Window.StartUrl;

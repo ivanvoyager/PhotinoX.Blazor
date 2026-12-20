@@ -1,4 +1,3 @@
-using System.Reflection;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Photino.Blazor;
@@ -9,9 +8,6 @@ namespace PhotinoX.Blazor.Tests;
 [DoNotParallelize]
 public sealed class PhotinoBlazorAppDisposeTests
 {
-    private static readonly FieldInfo s_windowServicesField =
-        typeof(PhotinoBlazorWindow).GetField("_services", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("PhotinoBlazorWindow._services was not found.");
 
     [TestMethod]
     public async Task DisposeAsync_AwaitsWindowDisposalWithoutBlockingBeforeDisposeCallback()
@@ -35,7 +31,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<BlockingAsyncDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             disposeTask = host.App.DisposeAsync().AsTask();
 
@@ -86,7 +82,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<BlockingAsyncDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             first = host.App.DisposeAsync().AsTask();
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -137,7 +133,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<BlockingAsyncDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             syncDisposeTask = Task.Run(host.App.Dispose);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -188,7 +184,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<BlockingAsyncDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             asyncDisposeTask = host.App.DisposeAsync().AsTask();
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -244,7 +240,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<BlockingAsyncDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             first = Task.Run(host.App.DisposeWindows);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -309,6 +305,19 @@ public sealed class PhotinoBlazorAppDisposeTests
     }
 
     [TestMethod]
+    public async Task CreateWindow_ConfigureFailure_DoesNotTrackWindow()
+    {
+        await using var host = BlazorAppTestHost.Create(builder => builder.RootComponents.Add<TestComponent>("#app"));
+        var initialCount = host.App.BlazorWindowCount;
+
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(
+            () => host.App.CreateWindow(configure: _ => throw new InvalidOperationException("Configure failed.")));
+
+        Assert.AreEqual("Configure failed.", exception.Message);
+        Assert.AreEqual(initialCount, host.App.BlazorWindowCount);
+    }
+
+    [TestMethod]
     public async Task DisposeAsync_OrdersBeforeDisposeWindowServicesAndApplicationServices()
     {
         var events = new List<string>();
@@ -323,7 +332,7 @@ public sealed class PhotinoBlazorAppDisposeTests
 
         try
         {
-            _ = GetWindowServices(host.App).GetRequiredService<TrackedWindowDisposable>();
+            _ = host.App.MainBlazorWindow.WindowServices.GetRequiredService<TrackedWindowDisposable>();
             _ = host.App.Services.GetRequiredService<TrackedApplicationDisposable>();
 
             await host.App.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
@@ -340,11 +349,6 @@ public sealed class PhotinoBlazorAppDisposeTests
         {
             await host.DisposeAsync().ConfigureAwait(false);
         }
-    }
-
-    private static PhotinoWindowServiceProvider GetWindowServices(PhotinoBlazorApp app)
-    {
-        return (PhotinoWindowServiceProvider)s_windowServicesField.GetValue(app.MainBlazorWindow)!;
     }
 
     private static BlazorAppTestHost CreateHostWithBlockingWindowService(Task gate, TaskCompletionSource started, Action onDispose)

@@ -242,5 +242,56 @@ public sealed class PhotinoBlazorAppBuilderTests
         Assert.IsTrue(callbackInvoked);
     }
 
+    [TestMethod]
+    public void Build_ConfigureMainWindowFailure_PropagatesException()
+    {
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Configure failed."));
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("Configure failed.", exception.Message);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    [TestMethod]
+    public void Build_WindowCreationFailureDisposesWindowServices()
+    {
+        var disposed = false;
+
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddScoped(_ => new TrackedWindowService(() => disposed = true));
+            builder.Services.AddScoped<IFileProvider>(sp =>
+            {
+                _ = sp.GetRequiredService<TrackedWindowService>();
+                throw new InvalidOperationException("File provider failed.");
+            });
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("File provider failed.", exception.Message);
+            Assert.IsTrue(disposed);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    private sealed class TrackedWindowService(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
     private sealed class TestComponent : ComponentBase;
 }

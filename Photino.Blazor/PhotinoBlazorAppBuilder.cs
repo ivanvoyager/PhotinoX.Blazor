@@ -114,6 +114,10 @@ public sealed partial class PhotinoBlazorAppBuilder
     /// </summary>
     /// <param name="configure">A delegate used to configure the main window.</param>
     /// <returns>The current builder.</returns>
+    /// <remarks>
+    /// The callback must only configure window properties. It runs before the Blazor window and WebView are
+    /// created and must not initialize or show the native window.
+    /// </remarks>
     public PhotinoBlazorAppBuilder ConfigureMainWindow(Action<PhotinoWindow> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);

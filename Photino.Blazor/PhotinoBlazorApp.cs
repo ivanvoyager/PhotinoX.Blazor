@@ -84,6 +84,18 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// </summary>
     public PhotinoWindow MainWindow => MainBlazorWindow.Window;
 
+    /// <summary>
+    /// Gets the number of Blazor windows currently tracked by the application.
+    /// </summary>
+    internal int BlazorWindowCount
+    {
+        get
+        {
+            lock (_blazorWindows)
+                return _blazorWindows.Count;
+        }
+    }
+
     internal void Initialize(RootComponentsCollection rootComponents, Action<PhotinoWindow>? configureMainWindow)
     {
         ArgumentNullException.ThrowIfNull(rootComponents);
@@ -134,76 +146,145 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         Action<PhotinoWindow>? configure = null,
         JSComponentConfigurationStore? jsComponents = null)
     {
-        var window = parent is null ? new PhotinoWindow() : new PhotinoWindow(parent);
+        PhotinoWindow? window = null;
+        PhotinoWindowServiceProvider? windowServices = null;
+        PhotinoWebViewManager? webViewManager = null;
+        PhotinoBlazorWindow? blazorWindow = null;
 
-        var settings = Services.GetService<IOptions<PhotinoAppSettings>>()?.Value;
-
-        if (parent is null)
+        try
         {
-            window
-                .SetTitle("PhotinoX.Blazor App")
-                .SetWidth(960)
-                .SetHeight(600)
-                .Center();
+            window = parent is null ? new PhotinoWindow() : new PhotinoWindow(parent);
 
-            if (settings is not null)
-                window.ApplyMainWindowSettings(settings);
+            var settings = Services.GetService<IOptions<PhotinoAppSettings>>()?.Value;
+
+            if (parent is null)
+            {
+                window
+                    .SetTitle("PhotinoX.Blazor App")
+                    .SetWidth(960)
+                    .SetHeight(600)
+                    .Center();
+
+                if (settings is not null)
+                    window.ApplyMainWindowSettings(settings);
+            }
+            else if (settings is not null)
+            {
+                if (configurationName is null)
+                    window.ApplySettings(settings.WindowDefaults);
+                else
+                    window.ApplyWindowSettings(settings, configurationName);
+            }
+
+            configure?.Invoke(window);
+
+            var rootComponents = jsComponents is null
+                ? new RootComponentsCollection()
+                : new RootComponentsCollection(jsComponents);
+
+            var synchronizationContext = new PhotinoSynchronizationContext(Dispatcher);
+            var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
+
+            var resourceHandler = new PhotinoWindowResourceHandler();
+            var options = Services.GetRequiredService<IOptions<PhotinoBlazorOptions>>();
+
+            windowServices = new PhotinoWindowServiceProvider(Services, resourceHandler, options.Value.AppBaseUri);
+
+            webViewManager = new PhotinoWebViewManager(
+                window,
+                windowServices,
+                dispatcher,
+                windowServices.GetRequiredService<IFileProvider>(),
+                rootComponents.JSComponents,
+                options);
+
+            blazorWindow = new PhotinoBlazorWindow(window, webViewManager, rootComponents, windowServices, options.Value);
+            var createdWindow = blazorWindow;
+
+            resourceHandler.Handler = createdWindow;
+
+            window.RegisterCustomSchemeHandler(options.Value.AppBaseUri.Scheme, createdWindow.HandleWebRequest);
+
+            bool disposeWindow;
+
+            lock (_blazorWindows)
+            {
+                disposeWindow = Volatile.Read(ref _windowsDisposed) != 0;
+
+                if (!disposeWindow)
+                    _blazorWindows.Add(createdWindow);
+            }
+
+            if (disposeWindow)
+            {
+                createdWindow.DisposeAsyncCore().GetAwaiter().GetResult();
+                ThrowApplicationDisposed();
+            }
+
+            window.RegisterClosedHandler((_, _) => StartWindowDisposal(createdWindow));
+
+            return createdWindow;
         }
-        else if (settings is not null)
+        catch
         {
-            if (configurationName is null)
-                window.ApplySettings(settings.WindowDefaults);
+            CleanupFailedWindowCreation(window, blazorWindow, webViewManager, windowServices);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Releases resources created for a window that failed before it was tracked by the application.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="PhotinoWindow"/> does not own native resources before <see cref="PhotinoWindow.Initialize"/>:
+    /// it only stores managed startup parameters. Cleanup therefore releases only the partially created Blazor resources.
+    /// </remarks>
+    /// <param name="window">The Photino window being created, if any.</param>
+    /// <param name="blazorWindow">The created Blazor window, if any.</param>
+    /// <param name="webViewManager">The created WebView manager, if any.</param>
+    /// <param name="windowServices">The created window service provider, if any.</param>
+    private void CleanupFailedWindowCreation(
+        PhotinoWindow? window,
+        PhotinoBlazorWindow? blazorWindow,
+        PhotinoWebViewManager? webViewManager,
+        PhotinoWindowServiceProvider? windowServices)
+    {
+        try
+        {
+            if (blazorWindow is not null)
+            {
+                try
+                {
+                    blazorWindow.DisposeAsyncCore().GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    lock (_blazorWindows)
+                        _blazorWindows.Remove(blazorWindow);
+                }
+
+                return;
+            }
+
+            try
+            {
+                if (webViewManager is not null)
+                    webViewManager.DisposeAsync().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                if (windowServices is not null)
+                    windowServices.DisposeAsync().GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception ex)
+        {
+            var message = $"Error cleaning up failed Photino Blazor window creation: {ex}";
+            if (window is not null)
+                window.Log(message);
             else
-                window.ApplyWindowSettings(settings, configurationName);
+                Trace.WriteLine(message);
         }
-
-        configure?.Invoke(window);
-
-        var rootComponents = jsComponents is null
-            ? new RootComponentsCollection()
-            : new RootComponentsCollection(jsComponents);
-
-        var synchronizationContext = new PhotinoSynchronizationContext(Dispatcher);
-        var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
-
-        var resourceHandler = new PhotinoWindowResourceHandler();
-        var options = Services.GetRequiredService<IOptions<PhotinoBlazorOptions>>();
-
-        var windowServices = new PhotinoWindowServiceProvider(Services, resourceHandler, options.Value.AppBaseUri);
-
-        var webViewManager = new PhotinoWebViewManager(
-            window,
-            windowServices,
-            dispatcher,
-            windowServices.GetRequiredService<IFileProvider>(),
-            rootComponents.JSComponents,
-            options);
-
-        var blazorWindow = new PhotinoBlazorWindow(window, webViewManager, rootComponents, windowServices, options.Value);
-
-        resourceHandler.Handler = blazorWindow;
-
-        window.RegisterCustomSchemeHandler(options.Value.AppBaseUri.Scheme, blazorWindow.HandleWebRequest);
-
-        bool disposeWindow;
-
-        lock (_blazorWindows)
-        {
-            disposeWindow = Volatile.Read(ref _windowsDisposed) != 0;
-
-            if (!disposeWindow)
-                _blazorWindows.Add(blazorWindow);
-        }
-
-        if (disposeWindow)
-        {
-            blazorWindow.DisposeAsyncCore().GetAwaiter().GetResult();
-            ThrowApplicationDisposed();
-        }
-
-        window.RegisterClosedHandler((_, _) => StartWindowDisposal(blazorWindow));
-
-        return blazorWindow;
     }
 
     /// <summary>
