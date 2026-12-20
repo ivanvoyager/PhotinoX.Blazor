@@ -143,7 +143,7 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
 
         public void Dispose()
         {
-            BlazorWindow.DisposeAsyncCore().AsTask().GetAwaiter().GetResult();
+            BlazorWindow.DisposeAsyncCore().GetAwaiter().GetResult();
             _rootServices.Dispose();
         }
     }

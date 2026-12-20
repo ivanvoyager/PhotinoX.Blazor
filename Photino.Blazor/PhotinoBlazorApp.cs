@@ -191,7 +191,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
 
         if (disposeWindow)
         {
-            blazorWindow.DisposeAsyncCore().AsTask().GetAwaiter().GetResult();
+            blazorWindow.DisposeAsyncCore().GetAwaiter().GetResult();
             ThrowApplicationDisposed();
         }
 
@@ -201,7 +201,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
             lock (_blazorWindows)
             {
                 _blazorWindows.Remove(blazorWindow);
-                disposeTask = blazorWindow.DisposeAsyncCore().AsTask();
+                disposeTask = blazorWindow.DisposeAsyncCore();
                 _windowDisposeTasks.Add(disposeTask);
             }
 
@@ -351,7 +351,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         lock (_blazorWindows)
         {
             foreach (var window in _blazorWindows.ToArray())
-                _windowDisposeTasks.Add(window.DisposeAsyncCore().AsTask());
+                _windowDisposeTasks.Add(window.DisposeAsyncCore());
 
             _blazorWindows.Clear();
             windowDisposeTasks = [.. _windowDisposeTasks];

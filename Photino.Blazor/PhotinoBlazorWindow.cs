@@ -11,8 +11,14 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 {
     private readonly PhotinoWindowServiceProvider _services;
     private readonly HashSet<string> _externalUriSchemes;
+#if NET9_0_OR_GREATER
+    private readonly Lock _disposeLock = new();
+#else
+    private readonly object _disposeLock = new();
+#endif
     private bool _isStarted;
     private bool _areRootComponentsAttached;
+    private Task? _disposeTask;
     private int _disposed;
 
     // The navigation to the startup URI bypasses UrlLoading exactly once.
@@ -221,25 +227,52 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         return HandleWebRequest(url, out contentType);
     }
 
-    internal async ValueTask DisposeAsyncCore()
+    /// <summary>
+    /// Disposes the window once and returns the shared in-flight disposal task to all callers.
+    /// </summary>
+    internal Task DisposeAsyncCore()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        TaskCompletionSource completion;
 
-        Window.NavigationStarting -= OnNavigationStarting;
-        Window.NewWindowRequested -= OnNewWindowRequested;
+        lock (_disposeLock)
+        {
+            if (_disposeTask is not null)
+                return _disposeTask;
 
+            Interlocked.Exchange(ref _disposed, 1);
+            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposeTask = completion.Task;
+        }
+
+        _ = DisposeCoreAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task DisposeCoreAsync(TaskCompletionSource completion)
+    {
         try
         {
-            // The closed handler runs on the dispatcher thread while the application run
-            // context is current. Clearing it for the synchronous start of the framework
-            // disposal keeps its internal awaits from capturing a context that is invalidated
-            // when the native loop exits.
-            await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
+            Window.NavigationStarting -= OnNavigationStarting;
+            Window.NewWindowRequested -= OnNewWindowRequested;
+
+            try
+            {
+                // The closed handler runs on the dispatcher thread while the application run
+                // context is current. Clearing it for the synchronous start of the framework
+                // disposal keeps its internal awaits from capturing a context that is invalidated
+                // when the native loop exits.
+                await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
+            }
+            finally
+            {
+                await _services.DisposeAsync().ConfigureAwait(false);
+            }
+
+            completion.SetResult();
         }
-        finally
+        catch (Exception ex)
         {
-            await _services.DisposeAsync().ConfigureAwait(false);
+            completion.SetException(ex);
         }
     }
 
