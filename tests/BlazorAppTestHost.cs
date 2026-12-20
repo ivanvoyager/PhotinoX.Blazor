@@ -47,7 +47,7 @@ internal sealed class BlazorAppTestHost : IAsyncDisposable
         }
     }
 
-    private static void ResetCurrent()
+    internal static void ResetCurrent()
     {
         var current = PhotinoApp.Current;
         if (current is not null)

@@ -204,5 +204,43 @@ public sealed class PhotinoBlazorAppBuilderTests
         Assert.AreNotSame(mainStore, secondWindow.RootComponents.JSComponents);
     }
 
+    [TestMethod]
+    public void Build_DoesNotInvokeBeforeDisposeCallbacksWhenInitializationFails()
+    {
+        var callbackInvoked = false;
+
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Initialization failed."));
+            builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("Initialization failed.", exception.Message);
+            Assert.IsFalse(callbackInvoked);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    [TestMethod]
+    public async Task Build_RegistersBeforeDisposeCallbacksAfterSuccessfulInitialization()
+    {
+        var callbackInvoked = false;
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
+        });
+
+        await host.DisposeAsync();
+
+        Assert.IsTrue(callbackInvoked);
+    }
+
     private sealed class TestComponent : ComponentBase;
 }

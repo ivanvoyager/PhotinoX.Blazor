@@ -168,9 +168,9 @@ public sealed partial class PhotinoBlazorAppBuilder
 
             var state = app.Services.GetRequiredService<PhotinoBlazorAppState>();
             state.App = blazorApp;
-            state.BeforeDispose = _beforeDispose;
 
             blazorApp.Initialize(RootComponents, _configureMainWindow);
+            state.BeforeDispose = _beforeDispose;
             return blazorApp;
         }
         catch
