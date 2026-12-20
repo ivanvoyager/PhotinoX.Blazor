@@ -31,7 +31,7 @@ public sealed class PhotinoBlazorWindowExternalUriTests
     [DataRow("HTTPS://EXAMPLE.COM/")]
     public void IsAllowedExternalUri_AllowsDefaultSchemes(string url)
     {
-        Assert.IsTrue(PhotinoBlazorWindow.IsAllowedExternalUri(new Uri(url), s_defaultSchemes));
+        Assert.IsTrue(new Uri(url).IsAllowedExternalUri(s_defaultSchemes));
     }
 
     [TestMethod]
@@ -42,13 +42,13 @@ public sealed class PhotinoBlazorWindowExternalUriTests
     [DataRow("javascript:alert(1)")]
     public void IsAllowedExternalUri_RejectsOtherSchemes(string url)
     {
-        Assert.IsFalse(PhotinoBlazorWindow.IsAllowedExternalUri(new Uri(url), s_defaultSchemes));
+        Assert.IsFalse(new Uri(url).IsAllowedExternalUri(s_defaultSchemes));
     }
 
     [TestMethod]
     public void IsAllowedExternalUri_RejectsRelativeUri()
     {
-        Assert.IsFalse(PhotinoBlazorWindow.IsAllowedExternalUri(new Uri("settings", UriKind.Relative), s_defaultSchemes));
+        Assert.IsFalse(new Uri("settings", UriKind.Relative).IsAllowedExternalUri(s_defaultSchemes));
     }
 
     [TestMethod]
@@ -58,13 +58,13 @@ public sealed class PhotinoBlazorWindowExternalUriTests
     [DataRow("https://example.com/", false)]
     public void IsApplicationUri_DetectsUrlsUnderAppBase(string url, bool expected)
     {
-        Assert.AreEqual(expected, PhotinoBlazorWindow.IsApplicationUri(new Uri(url), s_appBaseUri));
+        Assert.AreEqual(expected, new Uri(url).IsApplicationUri(s_appBaseUri));
     }
 
     [TestMethod]
     public void IsApplicationUri_RejectsRelativeUri()
     {
-        Assert.IsFalse(PhotinoBlazorWindow.IsApplicationUri(new Uri("settings", UriKind.Relative), s_appBaseUri));
+        Assert.IsFalse(new Uri("settings", UriKind.Relative).IsApplicationUri(s_appBaseUri));
     }
 
     [TestMethod]
@@ -105,6 +105,6 @@ public sealed class PhotinoBlazorWindowExternalUriTests
 
         var schemes = new HashSet<string>(options.ExternalUriSchemes, StringComparer.OrdinalIgnoreCase);
 
-        Assert.IsTrue(PhotinoBlazorWindow.IsAllowedExternalUri(new Uri("tel:+491234"), schemes));
+        Assert.IsTrue(new Uri("tel:+491234").IsAllowedExternalUri(schemes));
     }
 }

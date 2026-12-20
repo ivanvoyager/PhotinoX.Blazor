@@ -22,6 +22,10 @@ internal static class ServiceCollectionExtensions
             .AddOptions<PhotinoBlazorOptions>()
             .BindConfiguration("PhotinoX:Blazor")
             .Validate(options => options.AppBaseUri is { IsAbsoluteUri: true }, $"{nameof(PhotinoBlazorOptions.AppBaseUri)} must be an absolute URI.")
+            .Validate(options => options.AppBaseUri is not { IsAbsoluteUri: true } || options.AppBaseUri.IsCustomScheme(),
+                $"{nameof(PhotinoBlazorOptions.AppBaseUri)} must use a custom scheme; http, https and file cannot be registered as WebView scheme handlers.")
+            .Validate(options => options.AppBaseUri is not { IsAbsoluteUri: true } || options.AppBaseUri.IsBaseUri(),
+                $"{nameof(PhotinoBlazorOptions.AppBaseUri)} must end with '/' and must not contain a query or fragment.")
             .Validate(options => !string.IsNullOrWhiteSpace(options.HostPage), $"{nameof(PhotinoBlazorOptions.HostPage)} must not be empty.")
             .ValidateOnStart();
 

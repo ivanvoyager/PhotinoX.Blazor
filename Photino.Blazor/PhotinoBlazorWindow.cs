@@ -95,7 +95,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     private void OnNewWindowRequested(object? sender, NewWindowRequestedEventArgs e)
     {
         // Application URLs use a scheme that only this WebView can resolve, so the operating system cannot open them.
-        if (IsApplicationUri(e.Uri, WebViewManager.AppOriginUri))
+        if (e.Uri.IsApplicationUri(WebViewManager.AppOriginUri))
         {
             Window.Log($"Ignored new window request for application URL: {e.Uri}.");
             return;
@@ -104,21 +104,11 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         TryOpenExternally(e.Uri);
     }
 
-    internal static bool IsApplicationUri(Uri uri, Uri appBaseUri)
-    {
-        return uri.IsAbsoluteUri && appBaseUri.IsBaseOf(uri);
-    }
-
-    internal static bool IsAllowedExternalUri(Uri uri, IReadOnlySet<string> allowedSchemes)
-    {
-        return uri.IsAbsoluteUri && allowedSchemes.Contains(uri.Scheme);
-    }
-
     private bool TryOpenExternally(Uri uri)
     {
         // Shell execution runs whatever the OS associates with the URI (executables for file:, protocol handlers
         // for custom schemes), so only explicitly allowed schemes may leave the WebView.
-        if (!IsAllowedExternalUri(uri, _externalUriSchemes))
+        if (!uri.IsAllowedExternalUri(_externalUriSchemes))
         {
             Window.Log($"Refused to open URL externally because its scheme is not allowed: {uri}.");
             return false;
