@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using System.Diagnostics;
+using Microsoft.AspNetCore.Components;
 using Photino.NET;
 
 namespace Photino.Blazor;
@@ -142,6 +143,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         if (_isStarted)
             return;
 
+        var wasInitialized = Window.IsInitialized;
         _isStarted = true;
 
         try
@@ -152,6 +154,8 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
             AttachRootComponentsAsync().GetAwaiter().GetResult();
 
             NavigateToStartUrl();
+
+            Debug.Assert(Window.IsInitialized == wasInitialized, "Starting Blazor content must not initialize the native window.");
         }
         catch
         {

@@ -39,6 +39,23 @@ public sealed class PhotinoBlazorWindowRootComponentsTests
     }
 
     [TestMethod]
+    public void Start_DoesNotInitializeNativeWindow()
+    {
+        using var fixture = new WindowFixture();
+
+        fixture.RootComponents.Add(new RootComponent
+        {
+            ComponentType = typeof(TestComponent),
+            Selector = "#app"
+        });
+
+        fixture.BlazorWindow.Start();
+
+        Assert.IsFalse(fixture.Window.IsInitialized);
+        Assert.AreEqual("app://localhost/", fixture.Window.StartUrl);
+    }
+
+    [TestMethod]
     public void Start_InvalidLaterRootComponent_DoesNotAttachEarlierComponents()
     {
         using var fixture = new WindowFixture();

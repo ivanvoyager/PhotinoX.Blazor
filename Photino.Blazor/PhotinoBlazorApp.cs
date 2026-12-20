@@ -281,7 +281,6 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         {
             PhotinoApplication.VerifyMainThread();
             MainBlazorWindow.Start();
-            Debug.Assert(!MainBlazorWindow.Window.IsInitialized);
             return _app.Run(MainBlazorWindow.Window);
         }
         finally
