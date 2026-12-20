@@ -30,5 +30,19 @@ internal static class UriExtensions
                 && string.IsNullOrEmpty(uri.Query)
                 && string.IsNullOrEmpty(uri.Fragment);
         }
+
+        // The browser may report the startup document with a different fragment than the one
+        // requested in StartUrl, while scheme, authority, path and query still identify it.
+        internal bool MatchesIgnoringFragment(Uri other)
+        {
+            return uri.IsAbsoluteUri
+                && other.IsAbsoluteUri
+                && Uri.Compare(
+                    uri,
+                    other,
+                    UriComponents.SchemeAndServer | UriComponents.PathAndQuery,
+                    UriFormat.UriEscaped,
+                    StringComparison.Ordinal) == 0;
+        }
     }
 }

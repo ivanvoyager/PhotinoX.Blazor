@@ -13,7 +13,9 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     private bool _isStarted;
     private bool _areRootComponentsAttached;
     private int _disposed;
-    private bool _suppressNextUrlLoading;
+
+    // The navigation to the startup URI bypasses UrlLoading exactly once.
+    private Uri? _startupUri;
 
     internal PhotinoBlazorWindow(
         PhotinoWindow window,
@@ -61,9 +63,9 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
     private void OnNavigationStarting(object? sender, NavigationStartingEventArgs e)
     {
-        if (_suppressNextUrlLoading)
+        if (_startupUri is { } startupUri && e.Uri.MatchesIgnoringFragment(startupUri))
         {
-            _suppressNextUrlLoading = false;
+            _startupUri = null;
             return;
         }
 
@@ -144,20 +146,39 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
         try
         {
-            if (string.IsNullOrWhiteSpace(Window.StartUrl))
-                Window.StartUrl = "/";
-
             if (RootComponents.Count == 0)
                 ThrowRootComponentsNotConfigured();
 
             AttachRootComponentsAsync().GetAwaiter().GetResult();
 
-            _suppressNextUrlLoading = true;
-            WebViewManager.Navigate(Window.StartUrl);
+            NavigateToStartUrl();
         }
         catch
         {
             _isStarted = false;
+            throw;
+        }
+    }
+
+    internal void NavigateToStartUrl()
+    {
+        var startUrl = Window.StartUrl;
+        if (string.IsNullOrWhiteSpace(startUrl))
+        {
+            startUrl = "/";
+            Window.StartUrl = startUrl;
+        }
+
+        var startupUri = new Uri(WebViewManager.AppOriginUri, startUrl);
+        _startupUri = startupUri;
+
+        try
+        {
+            WebViewManager.Navigate(startUrl);
+        }
+        catch
+        {
+            _startupUri = null;
             throw;
         }
     }

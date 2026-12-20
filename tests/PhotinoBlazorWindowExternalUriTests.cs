@@ -68,6 +68,24 @@ public sealed class PhotinoBlazorWindowExternalUriTests
     }
 
     [TestMethod]
+    [DataRow("app://localhost/index.html#a", "app://localhost/index.html#b", true)]
+    [DataRow("APP://LOCALHOST/index.html", "app://localhost/index.html", true)]
+    [DataRow("app://localhost/index.html?view=1", "app://localhost/index.html?view=2", false)]
+    [DataRow("app://localhost/index.html", "app://localhost/other", false)]
+    [DataRow("app://localhost.evil/index.html", "app://localhost/index.html", false)]
+    public void MatchesIgnoringFragment_ComparesResourceWithoutFragment(string left, string right, bool expected)
+    {
+        Assert.AreEqual(expected, new Uri(left).MatchesIgnoringFragment(new Uri(right)));
+    }
+
+    [TestMethod]
+    public void MatchesIgnoringFragment_RejectsRelativeUri()
+    {
+        Assert.IsFalse(new Uri("index.html", UriKind.Relative).MatchesIgnoringFragment(s_appBaseUri));
+        Assert.IsFalse(s_appBaseUri.MatchesIgnoringFragment(new Uri("index.html", UriKind.Relative)));
+    }
+
+    [TestMethod]
     public void ExternalUriSchemes_BindsAdditionalSchemesFromConfiguration()
     {
         var configuration = new ConfigurationBuilder()
