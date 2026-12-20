@@ -178,5 +178,31 @@ public sealed class PhotinoBlazorAppBuilderTests
         Assert.AreEqual("There is already a root component with selector '#app'.", exception.Message);
     }
 
+    [TestMethod]
+    public async Task Build_MainWindowSharesBuilderJSComponentStore()
+    {
+        PhotinoBlazorAppBuilder? builder = null;
+
+        await using var host = BlazorAppTestHost.Create(b =>
+        {
+            builder = b;
+            b.RootComponents.Add<TestComponent>("#app");
+        });
+
+        Assert.IsNotNull(builder);
+        Assert.AreSame(builder.RootComponents.JSComponents, host.App.MainBlazorWindow.RootComponents.JSComponents);
+    }
+
+    [TestMethod]
+    public async Task CreateWindow_SeparateWindowGetsOwnJSComponentStore()
+    {
+        await using var host = BlazorAppTestHost.Create(b => b.RootComponents.Add<TestComponent>("#app"));
+
+        var mainStore = host.App.MainBlazorWindow.RootComponents.JSComponents;
+        var secondWindow = host.App.CreateWindow<TestComponent>("#app");
+
+        Assert.AreNotSame(mainStore, secondWindow.RootComponents.JSComponents);
+    }
+
     private sealed class TestComponent : ComponentBase;
 }

@@ -9,8 +9,26 @@ namespace Photino.Blazor;
 /// </summary>
 public sealed class RootComponentsCollection : ObservableCollection<RootComponent>, IJSComponentConfiguration
 {
+    /// <summary>
+    /// Initializes a new collection with its own JavaScript component configuration store.
+    /// </summary>
+    public RootComponentsCollection()
+        : this(new JSComponentConfigurationStore())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new collection that shares the specified JavaScript component configuration store.
+    /// </summary>
+    /// <param name="jsComponents">The JavaScript component configuration store to share.</param>
+    internal RootComponentsCollection(JSComponentConfigurationStore jsComponents)
+    {
+        ArgumentNullException.ThrowIfNull(jsComponents);
+        JSComponents = jsComponents;
+    }
+
     /// <inheritdoc />
-    public JSComponentConfigurationStore JSComponents { get; } = new();
+    public JSComponentConfigurationStore JSComponents { get; }
 
     /// <summary>
     /// Adds a root component.
