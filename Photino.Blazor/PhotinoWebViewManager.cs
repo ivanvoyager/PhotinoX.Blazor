@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebView;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 using Photino.NET;
 
 namespace Photino.Blazor;
@@ -280,7 +281,11 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         _ = disposeTask.ContinueWith(
             task =>
             {
-                Log($"Blazor renderer disposal failed after timeout: {task.Exception}");
+                if (task.Exception is { } exception &&
+                    !IsExpectedWebViewShutdownException(exception))
+                {
+                    Log($"Blazor renderer disposal failed after timeout: {exception}");
+                }
             },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,
@@ -300,8 +305,22 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
     }
 #endif
 
+    /// <summary>
+    /// Determines whether an exception raised while disposing the WebView renderer is caused by the
+    /// WebView transport already being shut down.
+    /// </summary>
+    /// <param name="exception">The exception observed during renderer disposal.</param>
+    /// <returns>
+    /// <see langword="true"/> if the exception is an expected consequence of the stopped message pumps or
+    /// cancelled shutdown work; otherwise, <see langword="false"/>.
+    /// </returns>
     private bool IsExpectedWebViewShutdownException(Exception exception)
     {
+        // Components may still issue IPC while the renderer is disposed, after the message pumps have stopped;
+        // that produces JSDisconnectedException, which is expected shutdown behavior rather than a real failure.
+        if (exception is JSDisconnectedException)
+            return true;
+
         if (exception is OperationCanceledException canceledException)
             return canceledException.CancellationToken == _cancellationToken;
 
