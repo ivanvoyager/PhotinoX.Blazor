@@ -63,6 +63,15 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     internal PhotinoWebViewManager WebViewManager { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the window has started disposal.
+    /// </summary>
+    /// <remarks>
+    /// This check rejects requests started after disposal; it does not synchronize requests that are
+    /// already running concurrently with disposal.
+    /// </remarks>
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>
     /// Gets the window-scoped service provider.
     /// </summary>
     internal PhotinoWindowServiceProvider WindowServices => _services;
@@ -161,9 +170,13 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// <summary>
     /// Starts the Blazor content without showing the native window.
     /// </summary>
+    /// <exception cref="ObjectDisposedException">Thrown when the window has already been disposed.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when no root components are configured or the configured root components are invalid.
+    /// </exception>
     internal void Start()
     {
-        ThrowIfDisposed();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         if (_isStarted)
             return;
@@ -236,7 +249,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// <inheritdoc />
     public Stream? HandleWebRequest(string url, out string? contentType)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (IsDisposed)
         {
             contentType = null;
             return null;
@@ -245,6 +258,17 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         return WebViewManager.HandleWebRequestCore(url, out contentType);
     }
 
+    /// <summary>
+    /// Handles a custom scheme request registered with the native window.
+    /// </summary>
+    /// <param name="sender">The sender supplied by the native window; not used.</param>
+    /// <param name="scheme">The requested scheme supplied by the native window; not used.</param>
+    /// <param name="url">The absolute request URL.</param>
+    /// <param name="contentType">The response content type, if a resource was found.</param>
+    /// <returns>
+    /// A new response stream for application resources, or <see langword="null"/> when the request is outside
+    /// the application origin, the window is disposed, or the resource cannot be served.
+    /// </returns>
     internal Stream? HandleWebRequest(object? sender, string scheme, string url, out string? contentType)
     {
         _ = sender;

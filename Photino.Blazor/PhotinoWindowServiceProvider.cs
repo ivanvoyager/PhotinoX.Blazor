@@ -21,30 +21,24 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// <param name="resourceHandler">The resource handler exposed for this window.</param>
     /// <param name="appBaseUri">The application base URI used as the HttpClient base address.</param>
     internal PhotinoWindowServiceProvider(IServiceProvider rootServices, IPhotinoWebResourceHandler resourceHandler, Uri appBaseUri)
+        : this(
+            (rootServices ?? throw new ArgumentNullException(nameof(rootServices))).GetRequiredService<IServiceScopeFactory>(),
+            resourceHandler ?? throw new ArgumentNullException(nameof(resourceHandler)),
+            appBaseUri ?? throw new ArgumentNullException(nameof(appBaseUri)))
     {
-        ArgumentNullException.ThrowIfNull(rootServices);
-        ArgumentNullException.ThrowIfNull(resourceHandler);
-        ArgumentNullException.ThrowIfNull(appBaseUri);
-
-        _scopeFactory = rootServices.GetRequiredService<IServiceScopeFactory>();
-        _scope = _scopeFactory.CreateScope();
-        _resourceHandler = resourceHandler;
-        _appBaseUri = appBaseUri;
-        ConfigureScopeContext();
     }
 
     /// <summary>
     /// Initializes a window service provider for a nested scope, sharing the resource handler, base URI,
     /// and scope factory with the parent provider.
     /// </summary>
-    /// <param name="scopeFactory">The underlying scope factory.</param>
-    /// <param name="scope">The newly created underlying scope.</param>
+    /// <param name="scopeFactory">The underlying scope factory used to create the new scope.</param>
     /// <param name="resourceHandler">The resource handler exposed for this window.</param>
     /// <param name="appBaseUri">The application base URI used as the HttpClient base address.</param>
-    private PhotinoWindowServiceProvider(IServiceScopeFactory scopeFactory, IServiceScope scope, IPhotinoWebResourceHandler resourceHandler, Uri appBaseUri)
+    private PhotinoWindowServiceProvider(IServiceScopeFactory scopeFactory, IPhotinoWebResourceHandler resourceHandler, Uri appBaseUri)
     {
         _scopeFactory = scopeFactory;
-        _scope = scope;
+        _scope = scopeFactory.CreateScope();
         _resourceHandler = resourceHandler;
         _appBaseUri = appBaseUri;
         ConfigureScopeContext();
@@ -94,7 +88,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// <returns>A new window service provider for the nested scope.</returns>
     public IServiceScope CreateScope()
     {
-        return new PhotinoWindowServiceProvider(_scopeFactory, _scopeFactory.CreateScope(), _resourceHandler, _appBaseUri);
+        return new PhotinoWindowServiceProvider(_scopeFactory, _resourceHandler, _appBaseUri);
     }
 
     /// <inheritdoc />
@@ -104,12 +98,13 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         if (_scope is IAsyncDisposable asyncDisposable)
-            await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-        else
-            _scope.Dispose();
+            return asyncDisposable.DisposeAsync();
+
+        _scope.Dispose();
+        return default;
     }
 
     private void ConfigureScopeContext()

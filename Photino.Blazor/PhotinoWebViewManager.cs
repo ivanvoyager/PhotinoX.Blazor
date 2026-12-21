@@ -1,4 +1,5 @@
-﻿using System.Runtime.ExceptionServices;
+﻿using System.Net;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -105,22 +106,72 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         var localPath = uri.LocalPath;
         var hasFileExtension = localPath.LastIndexOf('.') > localPath.LastIndexOf('/');
 
-        // Remove query and fragment before attempting to retrieve the file.
-        // For example:
-        //   app://localhost/_content/Blazorise/button.js?v=1.0.7.0
-        //   app://localhost/index.html#/settings
-        url = uri.GetLeftPart(UriPartial.Path);
-
-        if (url.StartsWith(AppOriginUri.ToString(), StringComparison.Ordinal)
-            && TryGetResponseContent(url, !hasFileExtension, out _, out _,
-                out var content, out var headers))
+        var response = HandleResourceRequestCore(uri, allowFallbackOnHostPage: !hasFileExtension);
+        if (response is { } result)
         {
-            headers.TryGetValue("Content-Type", out contentType);
-            return content;
+            contentType = result.ContentType;
+            return result.Content;
         }
 
         contentType = null;
         return null;
+    }
+
+    /// <summary>
+    /// Determines whether the specified URI belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="requestUri">The absolute request URI.</param>
+    /// <param name="url">The request URL without query and fragment.</param>
+    /// <returns><see langword="true"/> if the URI belongs to the application origin; otherwise, <see langword="false"/>.</returns>
+    internal bool OwnsUri(Uri requestUri, out string url)
+    {
+        ArgumentNullException.ThrowIfNull(requestUri);
+
+        // Remove query and fragment before comparing the URL with the application origin.
+        // For example:
+        //   app://localhost/_content/Blazorise/button.js?v=1.0.7.0
+        //   app://localhost/index.html#/settings
+        url = requestUri.GetLeftPart(UriPartial.Path);
+        return url.StartsWith(AppOriginUri.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Handles a code-initiated resource request whose URI belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="requestUri">The absolute request URI.</param>
+    /// <param name="allowFallbackOnHostPage">
+    /// <see langword="true"/> to fall back to the host page for extensionless routes; otherwise, <see langword="false"/>.
+    /// </param>
+    /// <returns>The resource response, or <see langword="null"/> when the request is outside the application origin.</returns>
+    private PhotinoResourceRequestResult? HandleResourceRequestCore(Uri requestUri, bool allowFallbackOnHostPage)
+    {
+        ArgumentNullException.ThrowIfNull(requestUri);
+
+        return OwnsUri(requestUri, out var url)
+            ? HandleOwnedResourceRequestCore(url, allowFallbackOnHostPage)
+            : null;
+    }
+
+    /// <summary>
+    /// Handles a resource request for a URL already verified as belonging to the application origin.
+    /// </summary>
+    /// <param name="url">The application resource URL without query and fragment.</param>
+    /// <param name="allowFallbackOnHostPage">
+    /// <see langword="true"/> to fall back to the host page for extensionless routes; otherwise, <see langword="false"/>.
+    /// </param>
+    /// <returns>The resource response, or <see langword="null"/> when the resource cannot be handled.</returns>
+    internal PhotinoResourceRequestResult? HandleOwnedResourceRequestCore(string url, bool allowFallbackOnHostPage)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+
+        if (!TryGetResponseContent(url, allowFallbackOnHostPage, out var statusCode, out _,
+            out var content, out var headers))
+        {
+            return null;
+        }
+
+        headers.TryGetValue("Content-Type", out var contentType);
+        return new PhotinoResourceRequestResult((HttpStatusCode)statusCode, contentType, content);
     }
 
     /// <inheritdoc />

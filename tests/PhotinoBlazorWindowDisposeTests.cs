@@ -12,6 +12,19 @@ namespace PhotinoX.Blazor.Tests;
 public sealed class PhotinoBlazorWindowDisposeTests
 {
     [TestMethod]
+    public async Task Start_AfterDisposed_ThrowsObjectDisposedException()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.SetResult();
+
+        using var fixture = new WindowFixture(gate, static () => { });
+
+        await fixture.BlazorWindow.DisposeAsyncCore();
+
+        Assert.ThrowsExactly<ObjectDisposedException>(fixture.BlazorWindow.Start);
+    }
+
+    [TestMethod]
     public void DisposeAsyncCore_ReturnsSameInFlightTaskAndDisposesServicesOnce()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

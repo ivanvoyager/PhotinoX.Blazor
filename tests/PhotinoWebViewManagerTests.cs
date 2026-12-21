@@ -50,6 +50,20 @@ public sealed class PhotinoWebViewManagerTests
     }
 
     [TestMethod]
+    public void OwnsUri_ReturnsUrlWithoutQueryAndFragment()
+    {
+        using var fixture = new ManagerFixture();
+
+        Assert.IsTrue(
+            fixture.Manager.OwnsUri(new Uri("app://localhost/index.html?cache=1#section"), out var url));
+        Assert.AreEqual("app://localhost/index.html", url);
+
+        Assert.IsFalse(
+            fixture.Manager.OwnsUri(new Uri("https://example.com/index.html?cache=1#section"), out var externalUrl));
+        Assert.AreEqual("https://example.com/index.html", externalUrl);
+    }
+
+    [TestMethod]
     public void HandleWebRequestCore_IgnoresUrlsOutsideApplicationOrigin()
     {
         using var fixture = new ManagerFixture();
