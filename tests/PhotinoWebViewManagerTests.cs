@@ -33,6 +33,23 @@ public sealed class PhotinoWebViewManagerTests
     }
 
     [TestMethod]
+    public async Task RunMessagePump_DoesNotCaptureAmbientExecutionContext()
+    {
+        var asyncLocal = new AsyncLocal<string?>();
+        asyncLocal.Value = "ambient";
+        string? observedValue = "not-run";
+
+        await PhotinoWebViewManager.RunMessagePump(() =>
+        {
+            observedValue = asyncLocal.Value;
+            return Task.CompletedTask;
+        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsNull(observedValue);
+        Assert.AreEqual("ambient", asyncLocal.Value);
+    }
+
+    [TestMethod]
     public void HandleWebRequestCore_IgnoresUrlsOutsideApplicationOrigin()
     {
         using var fixture = new ManagerFixture();
@@ -79,7 +96,7 @@ public sealed class PhotinoWebViewManagerTests
                 new PhotinoWindowResourceHandler(),
                 options.Value.AppBaseUri);
 
-            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
+            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
 
             Manager = new PhotinoWebViewManager(

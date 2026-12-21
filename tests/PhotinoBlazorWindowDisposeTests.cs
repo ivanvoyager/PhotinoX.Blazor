@@ -60,7 +60,7 @@ public sealed class PhotinoBlazorWindowDisposeTests
             var windowServices = new PhotinoWindowServiceProvider(_rootServices, resourceHandler, options.Value.AppBaseUri);
             _ = windowServices.GetRequiredService<BlockingAsyncDisposable>();
 
-            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
+            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
             var webViewManager = new PhotinoWebViewManager(
                 Window,

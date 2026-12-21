@@ -69,8 +69,8 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
 
         _cancellationToken = _cts.Token;
 
-        _outgoingMessagesTask = Task.Run(() => ProcessOutgoingMessagesAsync(_cancellationToken), _cancellationToken);
-        _incomingMessagesTask = Task.Run(ProcessIncomingMessagesAsync, _cancellationToken);
+        _outgoingMessagesTask = RunMessagePump(() => ProcessOutgoingMessagesAsync(_cancellationToken), _cancellationToken);
+        _incomingMessagesTask = RunMessagePump(ProcessIncomingMessagesAsync, _cancellationToken);
     }
 
     /// <summary>
@@ -157,6 +157,23 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
     private void WindowClosed(object? sender, EventArgs e)
     {
         StopAcceptingMessages();
+    }
+
+    /// <summary>
+    /// Starts a WebView message pump task without capturing the ambient execution context.
+    /// </summary>
+    /// <param name="action">The pump operation.</param>
+    /// <param name="cancellationToken">The pump cancellation token.</param>
+    /// <returns>A task representing the pump.</returns>
+    internal static Task RunMessagePump(Func<Task> action, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (ExecutionContext.IsFlowSuppressed())
+            return Task.Run(action, cancellationToken);
+
+        using (ExecutionContext.SuppressFlow())
+            return Task.Run(action, cancellationToken);
     }
 
     private async Task ProcessOutgoingMessagesAsync(CancellationToken cancellationToken)

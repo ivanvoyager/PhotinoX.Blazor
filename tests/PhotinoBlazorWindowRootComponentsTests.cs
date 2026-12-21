@@ -95,7 +95,7 @@ public sealed class PhotinoBlazorWindowRootComponentsTests
             var options = Options.Create(new PhotinoBlazorOptions());
             var resourceHandler = new PhotinoWindowResourceHandler();
             _services = new PhotinoWindowServiceProvider(_rootServices, resourceHandler, options.Value.AppBaseUri);
-            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoDispatcher());
+            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
 
             WebViewManager = new PhotinoWebViewManager(
