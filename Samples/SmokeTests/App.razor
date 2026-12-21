@@ -1,0 +1,134 @@
+@inject ScopedTracker Scoped
+@inject SingletonTracker Singleton
+@inject HttpClient Http
+@implements IDisposable
+
+<h1>PhotinoX.Blazor smoke</h1>
+<p id="status">@status</p>
+
+@code {
+    private static readonly AsyncLocal<string?> s_asyncLocal = new();
+    private string status = "initial";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Program.Log($"Component init start: sc={SynchronizationContext.Current?.GetType().FullName}; asyncLocal={s_asyncLocal.Value ?? "<null>"}");
+
+        s_asyncLocal.Value = "component";
+        status = "before-yield";
+        await Task.Yield();
+
+        Program.Check(
+            "after Task.Yield AsyncLocal preserved",
+            s_asyncLocal.Value == "component",
+            $"value={s_asyncLocal.Value ?? "<null>"}");
+        Program.Check(
+            "after Task.Yield on Blazor synchronization context",
+            SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+            $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+        StateHasChanged();
+
+        await InvokeAsync(() =>
+        {
+            Program.Log($"UI InvokeAsync: asyncLocal={s_asyncLocal.Value ?? "<null>"}; sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+            Program.Check("UI InvokeAsync AsyncLocal", s_asyncLocal.Value == "component", $"value={s_asyncLocal.Value ?? "<null>"}");
+            status = "ui-invoke";
+            StateHasChanged();
+        });
+
+        await Task.Run(async () =>
+        {
+            s_asyncLocal.Value = "background";
+            CultureInfo.CurrentCulture = new CultureInfo("fr-FR");
+
+            await InvokeAsync(() =>
+            {
+                Program.Log($"Background InvokeAsync: asyncLocal={s_asyncLocal.Value ?? "<null>"}; culture={CultureInfo.CurrentCulture.Name}; sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+                Program.Check("background InvokeAsync AsyncLocal", s_asyncLocal.Value == "background", $"value={s_asyncLocal.Value ?? "<null>"}");
+                Program.Check("background InvokeAsync culture", CultureInfo.CurrentCulture.Name == "fr-FR", $"culture={CultureInfo.CurrentCulture.Name}");
+                status = "background-invoke";
+                StateHasChanged();
+            });
+        });
+
+        Program.Check(
+            "component AsyncLocal after background InvokeAsync",
+            s_asyncLocal.Value == "component",
+            $"value={s_asyncLocal.Value ?? "<null>"}");
+
+        using (var index = await Http.GetAsync("index.html"))
+        {
+            var html = await index.Content.ReadAsStringAsync();
+            Program.Check(
+                "window-scoped HttpClient serves app resource",
+                index.StatusCode == HttpStatusCode.OK && html.Contains("<app>", StringComparison.Ordinal),
+                $"status={(int)index.StatusCode}; length={html.Length}");
+        }
+
+        using (var missing = await Http.GetAsync("nonexistent.json"))
+        {
+            var body = await missing.Content.ReadAsStringAsync();
+            var contentType = missing.Content.Headers.ContentType?.MediaType;
+            Program.Log($"MISSING RESOURCE nonexistent.json: status={(int)missing.StatusCode} {missing.StatusCode}; content-type={contentType}; body={body.ReplaceLineEndings(" ")}");
+            Program.Check("HttpClient missing file returns 404 NotFound", missing.StatusCode == HttpStatusCode.NotFound, $"status={(int)missing.StatusCode} {missing.StatusCode}");
+            Program.Check("HttpClient missing file content type is text/plain", string.Equals(contentType, "text/plain", StringComparison.OrdinalIgnoreCase), $"content-type={contentType ?? "<null>"}");
+            Program.Check("HttpClient missing file body names the resource", body.Contains("nonexistent.json", StringComparison.Ordinal), $"body={body.ReplaceLineEndings(" ")}");
+        }
+
+        using (var missingRoute = await Http.GetAsync("nonexistent-spa-route"))
+        {
+            var body = await missingRoute.Content.ReadAsStringAsync();
+            var contentType = missingRoute.Content.Headers.ContentType?.MediaType;
+            var isHostPage = body.Contains("<app>", StringComparison.Ordinal);
+            Program.Log($"MISSING RESOURCE nonexistent-spa-route: status={(int)missingRoute.StatusCode} {missingRoute.StatusCode}; content-type={contentType}; length={body.Length}; isHostPage={isHostPage}");
+            Program.Check("HttpClient missing SPA route returns 404 NotFound", missingRoute.StatusCode == HttpStatusCode.NotFound, $"status={(int)missingRoute.StatusCode} {missingRoute.StatusCode}");
+            Program.Check("HttpClient missing SPA route content type is text/plain", string.Equals(contentType, "text/plain", StringComparison.OrdinalIgnoreCase), $"content-type={contentType ?? "<null>"}");
+            Program.Check("HttpClient missing SPA route does not fall back to host page", !isHostPage, $"isHostPage={isHostPage}");
+        }
+
+        _ = PendingOperationsAsync();
+
+        await Task.Delay(500);
+        status = "ready-to-close";
+        Program.Log("Component signaling ready-to-close with pending operation still running");
+        Program.ReadyForClose.TrySetResult();
+    }
+
+    private async Task PendingOperationsAsync()
+    {
+        try
+        {
+            Program.Log("Pending op start");
+            for (var i = 0; i < 10; i++)
+            {
+                await Task.Yield();
+                await InvokeAsync(StateHasChanged);
+                Program.Check(
+                    $"pending yield {i} AsyncLocal",
+                    s_asyncLocal.Value == "component",
+                    $"value={s_asyncLocal.Value ?? "<null>"}");
+                Program.Check(
+                    $"pending yield {i} context",
+                    SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+                    $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+            }
+
+            Program.Log("Pending op entering long delay");
+            await Task.Delay(3000);
+            Program.Log("Pending op completed long delay");
+        }
+        catch (Exception ex)
+        {
+            Program.Log($"Pending op exception: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    public void Dispose()
+    {
+        Program.Log($"Component Dispose: asyncLocal={s_asyncLocal.Value ?? "<null>"}; sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+        Program.Check(
+            "Component Dispose on Blazor synchronization context",
+            SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+            $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
+    }
+}

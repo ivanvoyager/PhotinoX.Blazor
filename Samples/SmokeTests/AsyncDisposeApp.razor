@@ -1,0 +1,26 @@
+@inject ScopedTracker Scoped
+@inject SingletonTracker Singleton
+@implements IAsyncDisposable
+
+<h1>PhotinoX.Blazor async-dispose smoke</h1>
+
+@code {
+    protected override async Task OnInitializedAsync()
+    {
+        Program.Log("AsyncDispose component init start");
+        await Task.Yield();
+        Program.Log("AsyncDispose component init after yield");
+        Program.ReadyForClose.TrySetResult();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Program.Log("Component DisposeAsync start");
+        await Task.Yield();
+        Program.Log("Component DisposeAsync after yield");
+        await Task.Delay(600);
+        Program.Log("Component DisposeAsync completed");
+        Program.Check("Component DisposeAsync completed after Run returned", Program.RunReturned);
+        Program.Check("Component DisposeAsync completed during app.DisposeAsync", Program.AppDisposeStarted);
+    }
+}

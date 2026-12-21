@@ -12,6 +12,8 @@ Blazor integration for [**PhotinoX**](https://github.com/ivanvoyager/PhotinoX) d
 
 `PhotinoX.Blazor` extends the application model provided by [PhotinoX.App](https://github.com/ivanvoyager/PhotinoX.App) with support for running Blazor applications in native Photino windows, including root components, static web resources, URL loading policies, and multiple Blazor windows.
 
+For a deeper description of the hosting architecture, per-window isolation, renderer and message-pump lifecycle, synchronization contexts, resource resolution, and shutdown/disposal contracts see [ARCHITECTURE.md](https://github.com/ivanvoyager/PhotinoX.Blazor/blob/master/ARCHITECTURE.md).
+
 - **Windows:** WebView2
 - **macOS:** WKWebView
 - **Linux:** WebKitGTK 4.1
@@ -72,8 +74,8 @@ internal static class Program
         builder.ConfigureMainWindow(window =>
         {
             window
-                .SetTitle("My PhotinoX Blazor App")
-                .SetSize(1200, 800);
+                .SetTitle("My Blazor App")
+                .SetSize(1000, 600);
         });
 
         await using var app = builder.Build();
@@ -317,8 +319,8 @@ Configure the main native window before its WebView is initialized:
 builder.ConfigureMainWindow(window =>
 {
     window
-        .SetTitle("PhotinoX Blazor App")
-        .SetSize(1400, 800)
+        .SetTitle("My Blazor App")
+        .SetSize(1000, 600)
         .SetDevToolsEnabled(true)
         .SetIconFile("favicon.ico");
 });
@@ -328,7 +330,7 @@ Multiple callbacks are applied in registration order:
 
 ```csharp
 builder.ConfigureMainWindow(window => window.SetTitle("My App"));
-builder.ConfigureMainWindow(window => window.SetSize(1200, 800));
+builder.ConfigureMainWindow(window => window.SetSize(1000, 600));
 ```
 
 The effective order is:
@@ -406,7 +408,7 @@ If a callback throws, subsequent callbacks are not invoked. Blazor windows and t
 - Each `PhotinoBlazorWindow` has its own root components, WebView manager, Blazor dispatcher and synchronization context, service scope, resource handler, and message pipeline.
 - Application services, configuration, logging, environment information, and the native application lifetime are shared through `PhotinoApp`.
 
-This architecture allows multiple Blazor windows without sharing renderer-specific state between native windows.
+This architecture allows multiple Blazor windows without sharing renderer-specific state between native windows. Technical details of the two synchronization contexts, message pump, resource resolution, disposal ordering, and platform behavior are described in [ARCHITECTURE.md](https://github.com/ivanvoyager/PhotinoX.Blazor/blob/master/ARCHITECTURE.md).
 
 ## Multiple windows
 
@@ -539,6 +541,8 @@ UrlLoadingStrategy.CancelLoad
 
 External URLs should only be loaded inside the WebView when the content is trusted.
 
+Blazor Router history navigation uses the WebView engine's back/forward list. `PhotinoBlazorWindow.Window` exposes `CanGoBack`, `CanGoForward`, `GoBack()`, `GoForward()` and `CurrentUrl`, and mouse Back/Forward side buttons trigger the same history transitions on Windows, macOS and Linux. On Linux WebKitGTK does not expose DOM `button = 3/4`; the native backend consumes those GDK buttons instead. See the [PhotinoX architecture](https://github.com/ivanvoyager/PhotinoX/blob/master/ARCHITECTURE.md#navigation-history) for the lifecycle contract.
+
 ## Showing windows
 
 `PhotinoBlazorWindow.Show()` starts the Blazor renderer and shows the native window on the current thread.
@@ -560,13 +564,19 @@ Secondary windows should be created and shown on the application UI thread. Use 
 
 | Area | Upstream Photino.Blazor | PhotinoX.Blazor |
 |---|---|---|
-| Application model | Independent Blazor-specific application and service model | Blazor facade over `PhotinoX.App` |
-| Application composition | Blazor services configured independently | Uses `PhotinoAppBuilder`, DI, configuration, logging, environment, and application initialization |
-| Window hosting | Main window and renderer services are mostly application-level | Every `PhotinoBlazorWindow` owns window-specific renderer state and a service scope |
-| Multiple windows | Primarily designed around one application-level Blazor window | Explicit multi-window model with independent root components and WebView managers |
-| Application scheme | Uses `http` on Windows and `app` on Linux/macOS | Uses `app` on all supported platforms |
-| URL loading policy | No Blazor WebView-style policy for normal top-level navigation | Provides `UrlLoading`, `UrlLoadingEventArgs`, and `UrlLoadingStrategy` |
-| Disposal | Application-specific cleanup | Integrates with `PhotinoApp` synchronous and asynchronous disposal |
+| Application model | Blazor-specific single-app host built directly on `Photino.NET` | Blazor facade over `PhotinoX.App`: shared DI, configuration, logging, environment, initialization services, and `PhotinoApplication` lifetime |
+| Application composition | Manual `Services`/`CreateDefault`; no configuration, logging, or environment defaults | `CreateBuilder`, options validation, `ConfigurationManager`, `ILoggingBuilder`, `PhotinoEnvironment`, and custom DI containers |
+| Window hosting | One application-level `PhotinoWindow`, `PhotinoWebViewManager`, `PhotinoSynchronizationContext`, and service provider | Every `PhotinoBlazorWindow` owns its renderer, WebView manager, dispatcher, synchronization context, service scope, resource handler, and message pipeline |
+| Multiple windows | No built-in multi-window API; the sample creates a separate app per window | `CreateWindow(...)`/`CreateWindow<TComponent>(...)` with one shared application loop and independent per-window state |
+| Root components | `RootComponentList` (type + selector); additions are fire-and-forget without parameters or duplicate checks | `RootComponentsCollection` with parameters, validation before attach, JS component store support, and deterministic attach in `Start()` |
+| Window configuration | Fixed Blazor host window size/position; no named window settings | `ConfigureMainWindow`/`CreateWindow(configure:)` before WebView creation, `PhotinoAppSettings` defaults, and named window configurations |
+| Application scheme | `http://localhost/` on Windows and `app://localhost/` on Linux/macOS | `app://localhost/` on Windows, macOS, and Linux; configurable custom scheme via `PhotinoBlazorOptions` |
+| Static resources and `HttpClient` | Simple file lookup; missing resources fall through to the inner HTTP handler; no method/HEAD semantics | SPA host-page fallback for WebView navigation; strict 404/405/HEAD for app resources in `HttpClient`, no host-page fallback, and only HTTP(S) forwarded to the inner handler |
+| Resource handlers | `PhotinoHttpHandler` is tied to the application singleton | Window-scoped `HttpClient` and `IPhotinoWebResourceHandler`, a shared pooled HTTP handler, and custom handlers with defined stream ownership |
+| URL loading | No URL loading policy or external scheme allowlist | `UrlLoading` (`OpenInWebView`/`OpenExternally`/`CancelLoad`) and `ExternalUriSchemes` allowlist (default `http`, `https`, `mailto`) |
+| Lifetime and disposal | No application disposal API; `Run()` ends with `WaitForClose()` | `Run()` returns an exit code; idempotent synchronous/asynchronous disposal, concurrent disposal safety, and `ConfigureBeforeDispose` callbacks |
+| Threading and shutdown | Reflection-based window synchronization context and blocking message pump | Per-window dispatcher/synchronization context without reflection, `ExecutionContext`/`AsyncLocal` flow, `JSDisconnectedException` on stopped transport, and timed renderer disposal |
+| Targets and verification | `net8.0;net9.0`; no test suite | `net8.0;net9.0;net10.0;net11.0`; over 100 unit tests per target framework and a runnable WebView smoke sample (`Samples/SmokeTests`) |
 
 
 ## Core (ecosystem)
