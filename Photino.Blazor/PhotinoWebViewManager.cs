@@ -10,6 +10,13 @@ using Photino.NET;
 
 namespace Photino.Blazor;
 
+/// <summary>
+/// Connects the Blazor <see cref="WebViewManager"/> pipeline to a specific Photino window.
+/// </summary>
+/// <remarks>
+/// Owns the outgoing and incoming WebView message pumps, serves application resources, and
+/// dispatches Blazor messages between the window's WebView and the renderer.
+/// </remarks>
 internal sealed partial class PhotinoWebViewManager : WebViewManager
 {
     private readonly record struct IncomingWebMessage(string Message, Uri Uri);
@@ -66,10 +73,25 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         _incomingMessagesTask = Task.Run(ProcessIncomingMessagesAsync, _cancellationToken);
     }
 
+    /// <summary>
+    /// Gets the application base URI whose requests are handled by this window.
+    /// </summary>
     internal Uri AppOriginUri { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether the WebView message pumps have been stopped.
+    /// </summary>
     private bool AreMessagePumpsStopped => Volatile.Read(ref _messagePumpsStopped) != 0;
 
+    /// <summary>
+    /// Handles a web resource request whose URL belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="url">The requested URL.</param>
+    /// <param name="contentType">The response content type, if a resource was found.</param>
+    /// <returns>
+    /// A new response stream, or <see langword="null"/> when the URL is outside the application origin
+    /// or cannot be handled.
+    /// </returns>
     internal Stream? HandleWebRequestCore(string url, out string? contentType)
     {
         // It would be better if we were told whether this is a navigation request, but
@@ -101,11 +123,13 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         return null;
     }
 
+    /// <inheritdoc />
     protected override void NavigateCore(Uri absoluteUri)
     {
         _window.Load(absoluteUri);
     }
 
+    /// <inheritdoc />
     protected override void SendMessage(string message)
     {
         if (AreMessagePumpsStopped || _window.IsClosed)
@@ -224,6 +248,7 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         }
     }
 
+    /// <inheritdoc />
     protected override async ValueTask DisposeAsyncCore()
     {
         ExceptionDispatchInfo? disposeException = null;

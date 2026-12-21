@@ -1,9 +1,11 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+﻿using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Photino.Blazor;
 
 /// <summary>
-/// Provides window-scoped services and exposes the Blazor window's resource handler and HttpClient.
+/// Provides window-scoped services and associates the underlying service scope with the Blazor window's
+/// resource handler and application base URI.
 /// </summary>
 internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, IServiceScopeFactory, IServiceScope, IAsyncDisposable
 {
@@ -11,7 +13,6 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     private readonly IServiceScope _scope;
     private readonly IPhotinoWebResourceHandler _resourceHandler;
     private readonly Uri _appBaseUri;
-    private HttpClient? _httpClient;
 
     /// <summary>
     /// Initializes a new window service provider and creates its underlying service scope.
@@ -29,6 +30,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
         _scope = _scopeFactory.CreateScope();
         _resourceHandler = resourceHandler;
         _appBaseUri = appBaseUri;
+        ConfigureScopeContext();
     }
 
     /// <summary>
@@ -45,6 +47,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
         _scope = scope;
         _resourceHandler = resourceHandler;
         _appBaseUri = appBaseUri;
+        ConfigureScopeContext();
     }
 
     /// <inheritdoc />
@@ -58,15 +61,6 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
 
         if (serviceType == typeof(IServiceScopeFactory))
             return this;
-
-        if (serviceType == typeof(IPhotinoWebResourceHandler))
-            return _resourceHandler;
-
-        if (serviceType == typeof(HttpClient))
-            return _httpClient ??= new HttpClient(new PhotinoHttpHandler(_resourceHandler))
-            {
-                BaseAddress = _appBaseUri
-            };
 
         return _scope.ServiceProvider.GetService(serviceType);
     }
@@ -94,7 +88,10 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
         throw new InvalidOperationException($"The service provider does not support keyed services for type '{serviceType}'.");
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Creates a nested scope whose services inherit the owning window's resource handler and base URI.
+    /// </summary>
+    /// <returns>A new window service provider for the nested scope.</returns>
     public IServiceScope CreateScope()
     {
         return new PhotinoWindowServiceProvider(_scopeFactory, _scopeFactory.CreateScope(), _resourceHandler, _appBaseUri);
@@ -103,18 +100,37 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// <inheritdoc />
     public void Dispose()
     {
-        _httpClient?.Dispose();
         _scope.Dispose();
     }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        _httpClient?.Dispose();
-
         if (_scope is IAsyncDisposable asyncDisposable)
             await asyncDisposable.DisposeAsync().ConfigureAwait(false);
         else
             _scope.Dispose();
+    }
+
+    private void ConfigureScopeContext()
+    {
+        try
+        {
+            if (_scope.ServiceProvider.GetService<PhotinoWindowContext>() is { } context)
+                context.Configure(_resourceHandler, _appBaseUri);
+        }
+        catch
+        {
+            try
+            {
+                _scope.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"Error disposing Photino window service scope after initialization failure: {ex}");
+            }
+
+            throw;
+        }
     }
 }

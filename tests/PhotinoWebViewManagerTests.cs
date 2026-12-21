@@ -32,6 +32,39 @@ public sealed class PhotinoWebViewManagerTests
         Assert.AreEqual("The Photino WebView message pump has been stopped.", invocation.InnerException!.Message);
     }
 
+    [TestMethod]
+    public void HandleWebRequestCore_IgnoresUrlsOutsideApplicationOrigin()
+    {
+        using var fixture = new ManagerFixture();
+
+        var content = fixture.Manager.HandleWebRequestCore("https://example.com/index.html", out var contentType);
+
+        Assert.IsNull(content);
+        Assert.IsNull(contentType);
+    }
+
+    [TestMethod]
+    public void HandleWebRequestCore_ReturnsNewStreamPerRequestWithinApplicationOrigin()
+    {
+        using var fixture = new ManagerFixture();
+
+        var first = fixture.Manager.HandleWebRequestCore("app://localhost/", out var firstContentType);
+        var second = fixture.Manager.HandleWebRequestCore("app://localhost/", out var secondContentType);
+
+        try
+        {
+            Assert.IsNotNull(first);
+            Assert.IsNotNull(second);
+            Assert.AreNotSame(first, second);
+            Assert.AreEqual(firstContentType, secondContentType);
+        }
+        finally
+        {
+            first?.Dispose();
+            second?.Dispose();
+        }
+    }
+
     private sealed class ManagerFixture : IDisposable
     {
         private readonly ServiceProvider _rootServices;

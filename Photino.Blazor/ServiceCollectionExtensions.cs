@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using PhotinoX.App;
 
@@ -35,7 +36,44 @@ internal static class ServiceCollectionExtensions
                 var environment = serviceProvider.GetRequiredService<PhotinoEnvironment>();
                 return new PhysicalFileProvider(environment.WebRootPath);
             })
+            .AddPhotinoWindowServices()
             .AddBlazorWebView();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the window-scoped resource handler and HttpClient used by Blazor windows.
+    /// </summary>
+    /// <param name="services">The service collection to configure.</param>
+    /// <returns>The service collection.</returns>
+    internal static IServiceCollection AddPhotinoWindowServices(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddScoped<PhotinoWindowContext>();
+        services.TryAddSingleton<PhotinoHttpMessageHandlerProvider>();
+
+        services.TryAddScoped<IPhotinoWebResourceHandler>(static serviceProvider =>
+            serviceProvider.GetRequiredService<PhotinoWindowContext>().ResourceHandler);
+
+        services.TryAddScoped<HttpClient>(static serviceProvider =>
+        {
+            var context = serviceProvider.GetRequiredService<PhotinoWindowContext>();
+            var messageHandlerProvider = serviceProvider.GetRequiredService<PhotinoHttpMessageHandlerProvider>();
+
+            // PhotinoHttpHandler owns its inner handler, while the shared SocketsHttpHandler is owned
+            // by the singleton provider. Wrap the shared handler so the scoped HttpClient can dispose
+            // its own PhotinoHttpHandler without disposing the shared handler.
+            return new HttpClient(
+                new PhotinoHttpHandler(
+                    context.ResourceHandler,
+                    new NonDisposingHttpMessageHandler(messageHandlerProvider.Handler)),
+                disposeHandler: true)
+            {
+                BaseAddress = context.AppBaseUri
+            };
+        });
 
         return services;
     }
