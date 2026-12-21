@@ -262,6 +262,83 @@ public sealed class PhotinoBlazorAppBuilderTests
     }
 
     [TestMethod]
+    public async Task Build_WithCustomServiceProviderFactory_ResolvesWindowServicesAndDisposesResources()
+    {
+        var factory = new CustomServiceProviderFactory();
+        var applicationServiceDisposed = false;
+        var windowServiceDisposed = false;
+        var configureCalled = false;
+
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddSingleton(_ => new TrackedApplicationService(() => applicationServiceDisposed = true));
+            builder.Services.AddScoped(_ => new TrackedWindowService(() => windowServiceDisposed = true));
+            builder.ConfigureContainer(factory, container =>
+            {
+                configureCalled = true;
+                container.Configured = true;
+            });
+        });
+
+        var disposed = false;
+        try
+        {
+            Assert.IsTrue(configureCalled);
+            Assert.IsNotNull(factory.LastBuilder);
+            Assert.IsTrue(factory.LastBuilder.Configured);
+            Assert.IsNotNull(factory.LastProvider);
+            Assert.IsInstanceOfType<CustomRootServiceProvider>(host.App.Services);
+
+            var windowServices = host.App.MainBlazorWindow.WindowServices;
+            var client = windowServices.GetRequiredService<HttpClient>();
+            var resourceHandler = windowServices.GetRequiredService<IPhotinoWebResourceHandler>();
+            _ = windowServices.GetRequiredService<TrackedWindowService>();
+            _ = host.App.Services.GetRequiredService<TrackedApplicationService>();
+
+            Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
+            Assert.AreSame(resourceHandler, windowServices.GetRequiredService<IPhotinoWebResourceHandler>());
+
+            using (var nestedScope = windowServices.CreateScope())
+            {
+                var nestedClient = nestedScope.ServiceProvider.GetRequiredService<HttpClient>();
+
+                Assert.AreNotSame(client, nestedClient);
+                Assert.AreEqual(client.BaseAddress, nestedClient.BaseAddress);
+                Assert.AreSame(resourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+            }
+
+            await host.DisposeAsync();
+            disposed = true;
+
+            Assert.IsTrue(windowServiceDisposed);
+            Assert.IsTrue(applicationServiceDisposed);
+            Assert.IsTrue(factory.LastProvider.IsDisposed);
+        }
+        finally
+        {
+            if (!disposed)
+                await host.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task Build_WithCustomServiceProviderFactory_UserHttpClientRegistrationWins()
+    {
+        var userClient = new HttpClient();
+        await using var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddScoped(_ => userClient);
+            builder.ConfigureContainer(new CustomServiceProviderFactory());
+        });
+
+        var client = host.App.MainBlazorWindow.WindowServices.GetRequiredService<HttpClient>();
+
+        Assert.AreSame(userClient, client);
+    }
+
+    [TestMethod]
     public void Build_WindowCreationFailureDisposesWindowServices()
     {
         var disposed = false;
@@ -289,6 +366,11 @@ public sealed class PhotinoBlazorAppBuilderTests
     }
 
     private sealed class TrackedWindowService(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    private sealed class TrackedApplicationService(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();
     }

@@ -128,6 +128,41 @@ public sealed class PhotinoWindowServiceProviderTests
     }
 
     [TestMethod]
+    public async Task HttpClient_WithCustomServiceProviderFactory_UsesCustomScopesAndNestedContext()
+    {
+        var nestedServiceDisposed = false;
+        var services = new ServiceCollection();
+        services.AddPhotinoWindowServices();
+        services.AddScoped<WindowService>();
+        services.AddScoped(_ => new TrackedDisposable(() => nestedServiceDisposed = true));
+
+        var factory = new CustomServiceProviderFactory();
+        var builder = factory.CreateBuilder(services);
+        using var root = (CustomRootServiceProvider)factory.CreateServiceProvider(builder);
+        var resourceHandler = new PhotinoWindowResourceHandler();
+        using var windowServices = new PhotinoWindowServiceProvider(root, resourceHandler, new Uri("app://localhost/"));
+
+        var client = windowServices.GetRequiredService<HttpClient>();
+        var windowService = windowServices.GetRequiredService<WindowService>();
+
+        Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
+        Assert.AreSame(client, windowService.HttpClient);
+        Assert.AreSame(resourceHandler, windowService.ResourceHandler);
+
+        await using (var nestedScope = ((IServiceProvider)windowServices).CreateAsyncScope())
+        {
+            var nestedClient = nestedScope.ServiceProvider.GetRequiredService<HttpClient>();
+
+            Assert.AreNotSame(client, nestedClient);
+            Assert.AreEqual(client.BaseAddress, nestedClient.BaseAddress);
+            Assert.AreSame(resourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+            _ = nestedScope.ServiceProvider.GetRequiredService<TrackedDisposable>();
+        }
+
+        Assert.IsTrue(nestedServiceDisposed);
+    }
+
+    [TestMethod]
     public void HttpClient_UserRegistrationWins()
     {
         var userClient = new HttpClient();
