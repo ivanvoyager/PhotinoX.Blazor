@@ -411,6 +411,37 @@ public sealed class PhotinoSynchronizationContextTests
     }
 
     [TestMethod]
+    public async Task Post_WhenDispatcherUnavailable_FallsBackAndPreservesOrderAndContext()
+    {
+        var context = new PhotinoBlazorSynchronizationContext(new RejectingUiDispatcher());
+        var asyncLocal = new AsyncLocal<string?>();
+        var observed = new List<string>();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Task.Run(() =>
+        {
+            asyncLocal.Value = "fallback";
+            context.Post(_ => observed.Add($"first:{asyncLocal.Value}"), null);
+            context.Post(_ => observed.Add($"second:{asyncLocal.Value}"), null);
+            context.Post(_ =>
+            {
+                observed.Add($"third:{asyncLocal.Value}");
+                completed.TrySetResult();
+            }, null);
+        }).WaitAsync(s_timeout);
+
+        await completed.Task.WaitAsync(s_timeout);
+
+        Assert.AreSequenceEqual(
+            [
+                "first:fallback",
+                "second:fallback",
+                "third:fallback"
+            ],
+            observed);
+    }
+
+    [TestMethod]
     public async Task PhotinoBlazorDispatcher_InvokeAsyncFromBackgroundThread_PreservesExecutionContext()
     {
         using var uiDispatcher = new TestUiDispatcher();
@@ -440,5 +471,14 @@ public sealed class PhotinoSynchronizationContextTests
             Interlocked.Increment(ref PostCount);
             base.Post(d, state);
         }
+    }
+
+    private sealed class RejectingUiDispatcher : IPhotinoUiDispatcher
+    {
+        public bool CheckAccess() => false;
+
+        public bool TryInvoke(Action callback) => false;
+
+        public bool TryInvoke<TState>(Action<TState> callback, TState state) => false;
     }
 }
