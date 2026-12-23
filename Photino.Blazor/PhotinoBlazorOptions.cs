@@ -8,6 +8,10 @@ public sealed class PhotinoBlazorOptions
     /// <summary>
     /// Gets or sets the base URI used by the Blazor WebView host.
     /// </summary>
+    /// <remarks>
+    /// The URI must be absolute, use a custom scheme other than <c>http</c>, <c>https</c> or <c>file</c>,
+    /// end with <c>/</c>, and contain no query or fragment.
+    /// </remarks>
     public Uri AppBaseUri { get; set; } = PhotinoWebViewManager.AppBaseUri;
 
     /// <summary>

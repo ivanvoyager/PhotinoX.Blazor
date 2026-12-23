@@ -1,14 +1,23 @@
-﻿using System.Runtime.ExceptionServices;
+﻿using System.Net;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebView;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 using Photino.NET;
 
 namespace Photino.Blazor;
 
+/// <summary>
+/// Connects the Blazor <see cref="WebViewManager"/> pipeline to a specific Photino window.
+/// </summary>
+/// <remarks>
+/// Owns the outgoing and incoming WebView message pumps, serves application resources, and
+/// dispatches Blazor messages between the window's WebView and the renderer.
+/// </remarks>
 internal sealed partial class PhotinoWebViewManager : WebViewManager
 {
     private readonly record struct IncomingWebMessage(string Message, Uri Uri);
@@ -61,14 +70,29 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
 
         _cancellationToken = _cts.Token;
 
-        _outgoingMessagesTask = Task.Run(() => ProcessOutgoingMessagesAsync(_cancellationToken), _cancellationToken);
-        _incomingMessagesTask = Task.Run(ProcessIncomingMessagesAsync, _cancellationToken);
+        _outgoingMessagesTask = RunMessagePump(() => ProcessOutgoingMessagesAsync(_cancellationToken), _cancellationToken);
+        _incomingMessagesTask = RunMessagePump(ProcessIncomingMessagesAsync, _cancellationToken);
     }
 
+    /// <summary>
+    /// Gets the application base URI whose requests are handled by this window.
+    /// </summary>
     internal Uri AppOriginUri { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether the WebView message pumps have been stopped.
+    /// </summary>
     private bool AreMessagePumpsStopped => Volatile.Read(ref _messagePumpsStopped) != 0;
 
+    /// <summary>
+    /// Handles a web resource request whose URL belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="url">The requested URL.</param>
+    /// <param name="contentType">The response content type, if a resource was found.</param>
+    /// <returns>
+    /// A new response stream, or <see langword="null"/> when the URL is outside the application origin
+    /// or cannot be handled.
+    /// </returns>
     internal Stream? HandleWebRequestCore(string url, out string? contentType)
     {
         // It would be better if we were told whether this is a navigation request, but
@@ -82,29 +106,81 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         var localPath = uri.LocalPath;
         var hasFileExtension = localPath.LastIndexOf('.') > localPath.LastIndexOf('/');
 
-        // Remove query and fragment before attempting to retrieve the file.
-        // For example:
-        //   app://localhost/_content/Blazorise/button.js?v=1.0.7.0
-        //   app://localhost/index.html#/settings
-        url = uri.GetLeftPart(UriPartial.Path);
-
-        if (url.StartsWith(AppOriginUri.ToString(), StringComparison.Ordinal)
-            && TryGetResponseContent(url, !hasFileExtension, out _, out _,
-                out var content, out var headers))
+        var response = HandleResourceRequestCore(uri, allowFallbackOnHostPage: !hasFileExtension);
+        if (response is { } result)
         {
-            headers.TryGetValue("Content-Type", out contentType);
-            return content;
+            contentType = result.ContentType;
+            return result.Content;
         }
 
         contentType = null;
         return null;
     }
 
+    /// <summary>
+    /// Determines whether the specified URI belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="requestUri">The absolute request URI.</param>
+    /// <param name="url">The request URL without query and fragment.</param>
+    /// <returns><see langword="true"/> if the URI belongs to the application origin; otherwise, <see langword="false"/>.</returns>
+    internal bool OwnsUri(Uri requestUri, out string url)
+    {
+        ArgumentNullException.ThrowIfNull(requestUri);
+
+        // Remove query and fragment before comparing the URL with the application origin.
+        // For example:
+        //   app://localhost/_content/Blazorise/button.js?v=1.0.7.0
+        //   app://localhost/index.html#/settings
+        url = requestUri.GetLeftPart(UriPartial.Path);
+        return url.StartsWith(AppOriginUri.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Handles a code-initiated resource request whose URI belongs to the Blazor application origin.
+    /// </summary>
+    /// <param name="requestUri">The absolute request URI.</param>
+    /// <param name="allowFallbackOnHostPage">
+    /// <see langword="true"/> to fall back to the host page for extensionless routes; otherwise, <see langword="false"/>.
+    /// </param>
+    /// <returns>The resource response, or <see langword="null"/> when the request is outside the application origin.</returns>
+    private PhotinoResourceRequestResult? HandleResourceRequestCore(Uri requestUri, bool allowFallbackOnHostPage)
+    {
+        ArgumentNullException.ThrowIfNull(requestUri);
+
+        return OwnsUri(requestUri, out var url)
+            ? HandleOwnedResourceRequestCore(url, allowFallbackOnHostPage)
+            : null;
+    }
+
+    /// <summary>
+    /// Handles a resource request for a URL already verified as belonging to the application origin.
+    /// </summary>
+    /// <param name="url">The application resource URL without query and fragment.</param>
+    /// <param name="allowFallbackOnHostPage">
+    /// <see langword="true"/> to fall back to the host page for extensionless routes; otherwise, <see langword="false"/>.
+    /// </param>
+    /// <returns>The resource response, or <see langword="null"/> when the resource cannot be handled.</returns>
+    internal PhotinoResourceRequestResult? HandleOwnedResourceRequestCore(string url, bool allowFallbackOnHostPage)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+
+        if (!TryGetResponseContent(url, allowFallbackOnHostPage, out var statusCode, out _,
+            out var content, out var headers))
+        {
+            return null;
+        }
+
+        headers.TryGetValue("Content-Type", out var contentType);
+        return new PhotinoResourceRequestResult((HttpStatusCode)statusCode, contentType, content);
+    }
+
+    /// <inheritdoc />
     protected override void NavigateCore(Uri absoluteUri)
     {
         _window.Load(absoluteUri);
     }
 
+    /// <inheritdoc />
     protected override void SendMessage(string message)
     {
         if (AreMessagePumpsStopped || _window.IsClosed)
@@ -132,6 +208,23 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
     private void WindowClosed(object? sender, EventArgs e)
     {
         StopAcceptingMessages();
+    }
+
+    /// <summary>
+    /// Starts a WebView message pump task without capturing the ambient execution context.
+    /// </summary>
+    /// <param name="action">The pump operation.</param>
+    /// <param name="cancellationToken">The pump cancellation token.</param>
+    /// <returns>A task representing the pump.</returns>
+    internal static Task RunMessagePump(Func<Task> action, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (ExecutionContext.IsFlowSuppressed())
+            return Task.Run(action, cancellationToken);
+
+        using (ExecutionContext.SuppressFlow())
+            return Task.Run(action, cancellationToken);
     }
 
     private async Task ProcessOutgoingMessagesAsync(CancellationToken cancellationToken)
@@ -223,6 +316,7 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         }
     }
 
+    /// <inheritdoc />
     protected override async ValueTask DisposeAsyncCore()
     {
         ExceptionDispatchInfo? disposeException = null;
@@ -280,7 +374,11 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
         _ = disposeTask.ContinueWith(
             task =>
             {
-                Log($"Blazor renderer disposal failed after timeout: {task.Exception}");
+                if (task.Exception is { } exception &&
+                    !IsExpectedWebViewShutdownException(exception))
+                {
+                    Log($"Blazor renderer disposal failed after timeout: {exception}");
+                }
             },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,
@@ -300,8 +398,22 @@ internal sealed partial class PhotinoWebViewManager : WebViewManager
     }
 #endif
 
+    /// <summary>
+    /// Determines whether an exception raised while disposing the WebView renderer is caused by the
+    /// WebView transport already being shut down.
+    /// </summary>
+    /// <param name="exception">The exception observed during renderer disposal.</param>
+    /// <returns>
+    /// <see langword="true"/> if the exception is an expected consequence of the stopped message pumps or
+    /// cancelled shutdown work; otherwise, <see langword="false"/>.
+    /// </returns>
     private bool IsExpectedWebViewShutdownException(Exception exception)
     {
+        // Components may still issue IPC while the renderer is disposed, after the message pumps have stopped;
+        // that produces JSDisconnectedException, which is expected shutdown behavior rather than a real failure.
+        if (exception is JSDisconnectedException)
+            return true;
+
         if (exception is OperationCanceledException canceledException)
             return canceledException.CancellationToken == _cancellationToken;
 

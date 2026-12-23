@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using System.Diagnostics;
+using Microsoft.AspNetCore.Components;
 using Photino.NET;
 
 namespace Photino.Blazor;
@@ -10,10 +11,18 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 {
     private readonly PhotinoWindowServiceProvider _services;
     private readonly HashSet<string> _externalUriSchemes;
+#if NET9_0_OR_GREATER
+    private readonly Lock _disposeLock = new();
+#else
+    private readonly object _disposeLock = new();
+#endif
     private bool _isStarted;
     private bool _areRootComponentsAttached;
+    private Task? _disposeTask;
     private int _disposed;
-    private bool _suppressNextUrlLoading;
+
+    // The navigation to the startup URI bypasses UrlLoading exactly once.
+    private Uri? _startupUri;
 
     internal PhotinoBlazorWindow(
         PhotinoWindow window,
@@ -48,7 +57,24 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// </summary>
     public RootComponentsCollection RootComponents { get; }
 
+    /// <summary>
+    /// Gets the WebView manager for this Blazor window.
+    /// </summary>
     internal PhotinoWebViewManager WebViewManager { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the window has started disposal.
+    /// </summary>
+    /// <remarks>
+    /// This check rejects requests started after disposal; it does not synchronize requests that are
+    /// already running concurrently with disposal.
+    /// </remarks>
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>
+    /// Gets the window-scoped service provider.
+    /// </summary>
+    internal PhotinoWindowServiceProvider WindowServices => _services;
 
     /// <summary>
     /// Occurs before the Blazor WebView loads a top-level URL.
@@ -61,9 +87,9 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
     private void OnNavigationStarting(object? sender, NavigationStartingEventArgs e)
     {
-        if (_suppressNextUrlLoading)
+        if (_startupUri is { } startupUri && e.Uri.MatchesIgnoringFragment(startupUri))
         {
-            _suppressNextUrlLoading = false;
+            _startupUri = null;
             return;
         }
 
@@ -95,7 +121,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     private void OnNewWindowRequested(object? sender, NewWindowRequestedEventArgs e)
     {
         // Application URLs use a scheme that only this WebView can resolve, so the operating system cannot open them.
-        if (IsApplicationUri(e.Uri, WebViewManager.AppOriginUri))
+        if (e.Uri.IsApplicationUri(WebViewManager.AppOriginUri))
         {
             Window.Log($"Ignored new window request for application URL: {e.Uri}.");
             return;
@@ -104,21 +130,22 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         TryOpenExternally(e.Uri);
     }
 
-    internal static bool IsApplicationUri(Uri uri, Uri appBaseUri)
-    {
-        return uri.IsAbsoluteUri && appBaseUri.IsBaseOf(uri);
-    }
-
-    internal static bool IsAllowedExternalUri(Uri uri, IReadOnlySet<string> allowedSchemes)
-    {
-        return uri.IsAbsoluteUri && allowedSchemes.Contains(uri.Scheme);
-    }
-
+    /// <summary>
+    /// Tries to open the URI using the operating system's default handler.
+    /// </summary>
+    /// <param name="uri">The URI to open externally.</param>
+    /// <returns>
+    /// <see langword="true"/> if the URI scheme is allowed and the process was started; otherwise, <see langword="false"/>.
+    /// </returns>
+    /// <remarks>
+    /// Only schemes in <see cref="PhotinoBlazorOptions.ExternalUriSchemes"/> may leave the WebView. Shell execution
+    /// can run executables and registered protocol handlers, so other schemes are refused and logged.
+    /// </remarks>
     private bool TryOpenExternally(Uri uri)
     {
         // Shell execution runs whatever the OS associates with the URI (executables for file:, protocol handlers
         // for custom schemes), so only explicitly allowed schemes may leave the WebView.
-        if (!IsAllowedExternalUri(uri, _externalUriSchemes))
+        if (!uri.IsAllowedExternalUri(_externalUriSchemes))
         {
             Window.Log($"Refused to open URL externally because its scheme is not allowed: {uri}.");
             return false;
@@ -143,31 +170,64 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// <summary>
     /// Starts the Blazor content without showing the native window.
     /// </summary>
+    /// <exception cref="ObjectDisposedException">Thrown when the window has already been disposed.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when no root components are configured or the configured root components are invalid.
+    /// </exception>
     internal void Start()
     {
-        ThrowIfDisposed();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         if (_isStarted)
             return;
 
+        var wasInitialized = Window.IsInitialized;
         _isStarted = true;
 
         try
         {
-            if (string.IsNullOrWhiteSpace(Window.StartUrl))
-                Window.StartUrl = "/";
-
             if (RootComponents.Count == 0)
                 ThrowRootComponentsNotConfigured();
 
             AttachRootComponentsAsync().GetAwaiter().GetResult();
 
-            _suppressNextUrlLoading = true;
-            WebViewManager.Navigate(Window.StartUrl);
+            NavigateToStartUrl();
+
+            Debug.Assert(Window.IsInitialized == wasInitialized, "Starting Blazor content must not initialize the native window.");
         }
         catch
         {
             _isStarted = false;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Resolves <see cref="PhotinoWindow.StartUrl"/> against the application base URI, records the startup
+    /// navigation URI, and starts navigation.
+    /// </summary>
+    /// <remarks>
+    /// The recorded URI lets the first matching navigation bypass the UrlLoading policy only once.
+    /// </remarks>
+    internal void NavigateToStartUrl()
+    {
+        var startUrl = Window.StartUrl;
+        if (string.IsNullOrWhiteSpace(startUrl))
+        {
+            startUrl = "/";
+            Window.StartUrl = startUrl;
+        }
+
+        var startupUri = new Uri(WebViewManager.AppOriginUri, startUrl);
+        _startupUri = startupUri;
+
+        try
+        {
+            WebViewManager.Navigate(startUrl);
+        }
+        catch
+        {
+            _startupUri = null;
             throw;
         }
     }
@@ -189,7 +249,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// <inheritdoc />
     public Stream? HandleWebRequest(string url, out string? contentType)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (IsDisposed)
         {
             contentType = null;
             return null;
@@ -198,6 +258,17 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         return WebViewManager.HandleWebRequestCore(url, out contentType);
     }
 
+    /// <summary>
+    /// Handles a custom scheme request registered with the native window.
+    /// </summary>
+    /// <param name="sender">The sender supplied by the native window; not used.</param>
+    /// <param name="scheme">The requested scheme supplied by the native window; not used.</param>
+    /// <param name="url">The absolute request URL.</param>
+    /// <param name="contentType">The response content type, if a resource was found.</param>
+    /// <returns>
+    /// A new response stream for application resources, or <see langword="null"/> when the request is outside
+    /// the application origin, the window is disposed, or the resource cannot be served.
+    /// </returns>
     internal Stream? HandleWebRequest(object? sender, string scheme, string url, out string? contentType)
     {
         _ = sender;
@@ -206,25 +277,52 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         return HandleWebRequest(url, out contentType);
     }
 
-    internal async ValueTask DisposeAsyncCore()
+    /// <summary>
+    /// Disposes the window once and returns the shared in-flight disposal task to all callers.
+    /// </summary>
+    internal Task DisposeAsyncCore()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        TaskCompletionSource completion;
 
-        Window.NavigationStarting -= OnNavigationStarting;
-        Window.NewWindowRequested -= OnNewWindowRequested;
+        lock (_disposeLock)
+        {
+            if (_disposeTask is not null)
+                return _disposeTask;
 
+            Interlocked.Exchange(ref _disposed, 1);
+            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposeTask = completion.Task;
+        }
+
+        _ = DisposeCoreAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task DisposeCoreAsync(TaskCompletionSource completion)
+    {
         try
         {
-            // The closed handler runs on the dispatcher thread while the application run
-            // context is current. Clearing it for the synchronous start of the framework
-            // disposal keeps its internal awaits from capturing a context that is invalidated
-            // when the native loop exits.
-            await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
+            Window.NavigationStarting -= OnNavigationStarting;
+            Window.NewWindowRequested -= OnNewWindowRequested;
+
+            try
+            {
+                // The closed handler runs on the dispatcher thread while the application run
+                // context is current. Clearing it for the synchronous start of the framework
+                // disposal keeps its internal awaits from capturing a context that is invalidated
+                // when the native loop exits.
+                await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
+            }
+            finally
+            {
+                await _services.DisposeAsync().ConfigureAwait(false);
+            }
+
+            completion.SetResult();
         }
-        finally
+        catch (Exception ex)
         {
-            await _services.DisposeAsync().ConfigureAwait(false);
+            completion.SetException(ex);
         }
     }
 
@@ -235,10 +333,10 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
         try
         {
+            RootComponents.Validate();
+
             foreach (var component in RootComponents)
             {
-                component.Validate();
-
                 var parameters = component.Parameters is null
                     ? ParameterView.Empty
                     : ParameterView.FromDictionary(component.Parameters);

@@ -1,5 +1,4 @@
 ﻿using System.Diagnostics;
-using Photino.NET;
 
 namespace Photino.Blazor;
 // Most UI platforms have a built-in SynchronizationContext/Dispatcher, e.g. Windows Forms and WPF,
@@ -13,26 +12,20 @@ namespace Photino.Blazor;
 // work items are executed directly instead of going through the Photino dispatcher.
 internal sealed class PhotinoSynchronizationContext : SynchronizationContext
 {
-    private static readonly ContextCallback s_executionContextThunk = static state =>
-    {
-        var item = (WorkItem)state!;
-        item.SynchronizationContext.ExecuteSynchronously(null, item.Callback, item.State);
-    };
-
     private static readonly Action<Task, object?> s_backgroundWorkThunk = static (task, state) =>
     {
         var item = (WorkItem)state!;
         item.SynchronizationContext.ExecuteBackground(item);
     };
 
-    private readonly PhotinoDispatcher _dispatcher;
+    private readonly IPhotinoUiDispatcher _dispatcher;
 
-    internal PhotinoSynchronizationContext(PhotinoDispatcher dispatcher)
+    internal PhotinoSynchronizationContext(IPhotinoUiDispatcher dispatcher)
         : this(dispatcher, new State())
     {
     }
 
-    private PhotinoSynchronizationContext(PhotinoDispatcher dispatcher, State state)
+    private PhotinoSynchronizationContext(IPhotinoUiDispatcher dispatcher, State state)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(state);
@@ -171,6 +164,7 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
     // Runs the callback synchronously.
     public override void Send(SendOrPostCallback d, object? state)
     {
+        var executionContext = CaptureExecutionContext();
         Task antecedent;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -186,7 +180,7 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
         // Using Wait here is ok because the antecedent task will never throw.
         antecedent.Wait();
 
-        ExecuteSynchronously(completion, d, state);
+        ExecuteSynchronously(executionContext, completion, d, state);
     }
 
     // shallow copy
@@ -214,7 +208,7 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
             _state.Task = completion.Task;
         }
 
-        ExecuteSynchronously(completion, d, state);
+        ExecuteSynchronously(CaptureExecutionContext(), completion, d, state);
     }
 
     private Task Enqueue(Task antecedent, SendOrPostCallback d, object? state, bool forceAsync = false)
@@ -227,11 +221,7 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
         //
         // We need to capture the execution context so we can restore it later. This code is similar to
         // the call path of ThreadPool.QueueUserWorkItem and System.Threading.QueueUserWorkItemCallback.
-        ExecutionContext? executionContext = null;
-        if (!ExecutionContext.IsFlowSuppressed())
-        {
-            executionContext = ExecutionContext.Capture();
-        }
+        var executionContext = CaptureExecutionContext();
 
         var flags = forceAsync ? TaskContinuationOptions.RunContinuationsAsynchronously : TaskContinuationOptions.None;
         return antecedent.ContinueWith(s_backgroundWorkThunk, new WorkItem(
@@ -242,23 +232,20 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
         ), CancellationToken.None, flags, TaskScheduler.Default);
     }
 
-    private void ExecuteSynchronously(TaskCompletionSource? completion, SendOrPostCallback callback, object? state)
+    private void ExecuteSynchronously(ExecutionContext? executionContext, TaskCompletionSource? completion, SendOrPostCallback callback, object? state)
     {
-        var execution = (
-            Context: this,
-            Completion: completion,
-            Callback: callback,
-            State: state);
+        if (_dispatcher.CheckAccess())
+        {
+            ExecuteSynchronouslyCore(completion, callback, state);
+            return;
+        }
+
+        var execution = new ExecutionState(this, executionContext, completion, callback, state);
 
         // Anything run on the sync context should be dispatched through Photino when
         // dispatch is available, so native window/WebView access stays on the dispatcher thread.
-        if (!_dispatcher.TryInvoke(static execution =>
-            {
-                execution.Context.ExecuteSynchronouslyCore(execution.Completion, execution.Callback, execution.State);
-            }, execution))
-        {
-            ExecuteSynchronouslyCore(completion, callback, state);
-        }
+        if (!_dispatcher.TryInvoke(static value => ((ExecutionState)value!).Execute(), execution))
+            execution.Execute();
     }
 
     private void ExecuteSynchronouslyCore(TaskCompletionSource? completion, SendOrPostCallback callback, object? state)
@@ -285,24 +272,9 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
 
     private void ExecuteBackground(WorkItem item)
     {
-        if (item.ExecutionContext == null)
-        {
-            try
-            {
-                ExecuteSynchronously(null, item.Callback, item.State);
-            }
-            catch (Exception ex)
-            {
-                DispatchException(ex);
-            }
-
-            return;
-        }
-
-        // Perf - using a static thunk here to avoid a delegate allocation.
         try
         {
-            ExecutionContext.Run(item.ExecutionContext, s_executionContextThunk, item);
+            ExecuteSynchronously(item.ExecutionContext, null, item.Callback, item.State);
         }
         catch (Exception ex)
         {
@@ -373,6 +345,40 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
         ExecutionContext? ExecutionContext,
         SendOrPostCallback Callback,
         object? State);
+
+    private sealed class ExecutionState(
+        PhotinoSynchronizationContext synchronizationContext,
+        ExecutionContext? executionContext,
+        TaskCompletionSource? completion,
+        SendOrPostCallback callback,
+        object? state)
+    {
+        private static readonly ContextCallback s_executeCore = static value =>
+        {
+            ((ExecutionState)value!).ExecuteCore();
+        };
+
+        public void Execute()
+        {
+            if (executionContext is null)
+            {
+                ExecuteCore();
+                return;
+            }
+
+            ExecutionContext.Run(executionContext, s_executeCore, this);
+        }
+
+        private void ExecuteCore()
+        {
+            synchronizationContext.ExecuteSynchronouslyCore(completion, callback, state);
+        }
+    }
+
+    private static ExecutionContext? CaptureExecutionContext()
+    {
+        return ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.Capture();
+    }
 
     private sealed class PhotinoSynchronizationTaskCompletionSource<TCallback>(TCallback callback)
         : TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

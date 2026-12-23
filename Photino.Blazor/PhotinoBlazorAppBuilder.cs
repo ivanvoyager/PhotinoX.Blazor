@@ -87,6 +87,9 @@ public sealed partial class PhotinoBlazorAppBuilder
     /// <see cref="PhotinoBlazorApp.DisposeAsync"/> is called. The application's windows and services
     /// remain available while callbacks are executing. If a callback throws an exception, subsequent
     /// callbacks are not invoked, but the Blazor windows and service provider are still disposed.
+    /// Callbacks must not call <see cref="PhotinoBlazorApp.Dispose"/> or synchronously wait for
+    /// <see cref="PhotinoBlazorApp.DisposeAsync"/> on the same application: disposal is already in progress,
+    /// and waiting for it from a callback would deadlock.
     /// </remarks>
     public PhotinoBlazorAppBuilder ConfigureBeforeDispose(Action<PhotinoBlazorApp> callback)
     {
@@ -111,6 +114,10 @@ public sealed partial class PhotinoBlazorAppBuilder
     /// </summary>
     /// <param name="configure">A delegate used to configure the main window.</param>
     /// <returns>The current builder.</returns>
+    /// <remarks>
+    /// The callback must only configure window properties. It runs before the Blazor window and WebView are
+    /// created and must not initialize or show the native window.
+    /// </remarks>
     public PhotinoBlazorAppBuilder ConfigureMainWindow(Action<PhotinoWindow> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
@@ -157,8 +164,7 @@ public sealed partial class PhotinoBlazorAppBuilder
         if (RootComponents.Count == 0)
             ThrowRootComponentsNotConfigured();
 
-        foreach (var component in RootComponents)
-            component.Validate();
+        RootComponents.Validate();
 
         var app = _appBuilder.Build();
         try
@@ -169,9 +175,9 @@ public sealed partial class PhotinoBlazorAppBuilder
 
             var state = app.Services.GetRequiredService<PhotinoBlazorAppState>();
             state.App = blazorApp;
-            state.BeforeDispose = _beforeDispose;
 
             blazorApp.Initialize(RootComponents, _configureMainWindow);
+            state.BeforeDispose = _beforeDispose;
             return blazorApp;
         }
         catch

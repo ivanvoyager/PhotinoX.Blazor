@@ -84,6 +84,39 @@ public sealed class PhotinoBlazorAppBuilderTests
     }
 
     [TestMethod]
+    [DataRow("https://app.local/")]
+    [DataRow("http://localhost/")]
+    [DataRow("file:///C:/app/")]
+    [DataRow("app://localhost/sub")]
+    [DataRow("app://localhost/?query=1")]
+    [DataRow("app://localhost/#fragment")]
+    public void ConfigureBlazor_ThrowsWhenAppBaseUriIsNotUsable(string appBaseUri)
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.ConfigureBlazor(options => options.AppBaseUri = new Uri(appBaseUri));
+
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.ThrowsExactly<OptionsValidationException>(() =>
+            _ = services.GetRequiredService<IOptions<PhotinoBlazorOptions>>().Value);
+    }
+
+    [TestMethod]
+    [DataRow("app://localhost/")]
+    [DataRow("custom://host/sub/")]
+    public void ConfigureBlazor_AcceptsCustomSchemeBaseUri(string appBaseUri)
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.ConfigureBlazor(options => options.AppBaseUri = new Uri(appBaseUri));
+
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.AreEqual(new Uri(appBaseUri), services.GetRequiredService<IOptions<PhotinoBlazorOptions>>().Value.AppBaseUri);
+    }
+
+    [TestMethod]
     public void Build_ThrowsWhenRootComponentsAreEmpty()
     {
         var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
@@ -122,6 +155,224 @@ public sealed class PhotinoBlazorAppBuilderTests
         var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
 
         Assert.AreEqual("RootComponent requires Selector.", exception.Message);
+    }
+
+    [TestMethod]
+    public void Build_ThrowsWhenRootComponentSelectorsAreDuplicated()
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.RootComponents.Add(new RootComponent
+        {
+            ComponentType = typeof(TestComponent),
+            Selector = "#app"
+        });
+        builder.RootComponents.Add(new RootComponent
+        {
+            ComponentType = typeof(TestComponent),
+            Selector = "#app"
+        });
+
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+        Assert.AreEqual("There is already a root component with selector '#app'.", exception.Message);
+    }
+
+    [TestMethod]
+    public async Task Build_MainWindowSharesBuilderJSComponentStore()
+    {
+        PhotinoBlazorAppBuilder? builder = null;
+
+        await using var host = BlazorAppTestHost.Create(b =>
+        {
+            builder = b;
+            b.RootComponents.Add<TestComponent>("#app");
+        });
+
+        Assert.IsNotNull(builder);
+        Assert.AreSame(builder.RootComponents.JSComponents, host.App.MainBlazorWindow.RootComponents.JSComponents);
+    }
+
+    [TestMethod]
+    public async Task CreateWindow_SeparateWindowGetsOwnJSComponentStore()
+    {
+        await using var host = BlazorAppTestHost.Create(b => b.RootComponents.Add<TestComponent>("#app"));
+
+        var mainStore = host.App.MainBlazorWindow.RootComponents.JSComponents;
+        var secondWindow = host.App.CreateWindow<TestComponent>("#app");
+
+        Assert.AreNotSame(mainStore, secondWindow.RootComponents.JSComponents);
+    }
+
+    [TestMethod]
+    public void Build_DoesNotInvokeBeforeDisposeCallbacksWhenInitializationFails()
+    {
+        var callbackInvoked = false;
+
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Initialization failed."));
+            builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("Initialization failed.", exception.Message);
+            Assert.IsFalse(callbackInvoked);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    [TestMethod]
+    public async Task Build_RegistersBeforeDisposeCallbacksAfterSuccessfulInitialization()
+    {
+        var callbackInvoked = false;
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
+        });
+
+        await host.DisposeAsync();
+
+        Assert.IsTrue(callbackInvoked);
+    }
+
+    [TestMethod]
+    public void Build_ConfigureMainWindowFailure_PropagatesException()
+    {
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Configure failed."));
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("Configure failed.", exception.Message);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    [TestMethod]
+    public async Task Build_WithCustomServiceProviderFactory_ResolvesWindowServicesAndDisposesResources()
+    {
+        var factory = new CustomServiceProviderFactory();
+        var applicationServiceDisposed = false;
+        var windowServiceDisposed = false;
+        var configureCalled = false;
+
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddSingleton(_ => new TrackedApplicationService(() => applicationServiceDisposed = true));
+            builder.Services.AddScoped(_ => new TrackedWindowService(() => windowServiceDisposed = true));
+            builder.ConfigureContainer(factory, container =>
+            {
+                configureCalled = true;
+                container.Configured = true;
+            });
+        });
+
+        var disposed = false;
+        try
+        {
+            Assert.IsTrue(configureCalled);
+            Assert.IsNotNull(factory.LastBuilder);
+            Assert.IsTrue(factory.LastBuilder.Configured);
+            Assert.IsNotNull(factory.LastProvider);
+            Assert.IsInstanceOfType<CustomRootServiceProvider>(host.App.Services);
+
+            var windowServices = host.App.MainBlazorWindow.WindowServices;
+            var client = windowServices.GetRequiredService<HttpClient>();
+            var resourceHandler = windowServices.GetRequiredService<IPhotinoWebResourceHandler>();
+            _ = windowServices.GetRequiredService<TrackedWindowService>();
+            _ = host.App.Services.GetRequiredService<TrackedApplicationService>();
+
+            Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
+            Assert.AreSame(resourceHandler, windowServices.GetRequiredService<IPhotinoWebResourceHandler>());
+
+            using (var nestedScope = windowServices.CreateScope())
+            {
+                var nestedClient = nestedScope.ServiceProvider.GetRequiredService<HttpClient>();
+
+                Assert.AreNotSame(client, nestedClient);
+                Assert.AreEqual(client.BaseAddress, nestedClient.BaseAddress);
+                Assert.AreSame(resourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+            }
+
+            await host.DisposeAsync();
+            disposed = true;
+
+            Assert.IsTrue(windowServiceDisposed);
+            Assert.IsTrue(applicationServiceDisposed);
+            Assert.IsTrue(factory.LastProvider.IsDisposed);
+        }
+        finally
+        {
+            if (!disposed)
+                await host.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task Build_WithCustomServiceProviderFactory_UserHttpClientRegistrationWins()
+    {
+        var userClient = new HttpClient();
+        await using var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddScoped(_ => userClient);
+            builder.ConfigureContainer(new CustomServiceProviderFactory());
+        });
+
+        var client = host.App.MainBlazorWindow.WindowServices.GetRequiredService<HttpClient>();
+
+        Assert.AreSame(userClient, client);
+    }
+
+    [TestMethod]
+    public void Build_WindowCreationFailureDisposesWindowServices()
+    {
+        var disposed = false;
+
+        try
+        {
+            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddScoped(_ => new TrackedWindowService(() => disposed = true));
+            builder.Services.AddScoped<IFileProvider>(sp =>
+            {
+                _ = sp.GetRequiredService<TrackedWindowService>();
+                throw new InvalidOperationException("File provider failed.");
+            });
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+
+            Assert.AreEqual("File provider failed.", exception.Message);
+            Assert.IsTrue(disposed);
+        }
+        finally
+        {
+            BlazorAppTestHost.ResetCurrent();
+        }
+    }
+
+    private sealed class TrackedWindowService(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    private sealed class TrackedApplicationService(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
     }
 
     private sealed class TestComponent : ComponentBase;
