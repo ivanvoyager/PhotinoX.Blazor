@@ -8,7 +8,7 @@
     <RootNamespace>Photino.Blazor</RootNamespace>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591;NETSDK1233</NoWarn>
-    <VersionPrefix>5.8.0</VersionPrefix>
+    <VersionPrefix>5.9.0</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
@@ -28,7 +28,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(PhotinoX_UseLocalProjects)' != 'true'">
-    <PackageReference Include="PhotinoX.App" Version="5.8.0" />
+    <PackageReference Include="PhotinoX.App" Version="5.9.0" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(PhotinoX_UseLocalProjects)' == 'true'">
