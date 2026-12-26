@@ -4,8 +4,9 @@ A small `PhotinoBlazorApp` that exercises the Blazor hosting lifecycle against a
 
 ## Scenarios
 
-- `basic` — component initialization and `AsyncLocal`/`CultureInfo` flow across `Task.Yield`, UI `InvokeAsync`, and background `InvokeAsync`; window-scoped `HttpClient` serving an app resource; missing file and missing SPA route returning `404` `text/plain` without host-page fallback; pending async work during window close; synchronous `Dispose()`; `ScopedTracker` disposed before `SingletonTracker`.
-- `async-dispose` — `IAsyncDisposable` component with `Task.Yield()`/`Task.Delay()`; second `Run()` rejected with `ObjectDisposedException`; `DisposeAsync()` completes during application disposal; `ScopedTracker` disposed before `SingletonTracker`.
+- `basic` — component initialization and `AsyncLocal`/`CultureInfo` flow across `Task.Yield`, UI `InvokeAsync`, and background `InvokeAsync`; window-scoped `HttpClient` serving an app resource; missing file and missing SPA route returning `404` `text/plain` without host-page fallback; pending async work during window close; synchronous `Dispose()`; `ScopedTracker` disposed before `SingletonTracker`; no `Error` logs and no renderer dispose timeout during a normal close.
+- `async-dispose` — `IAsyncDisposable` component with `Task.Yield()`/`Task.Delay()`; second `Run()` rejected with `ObjectDisposedException`; `DisposeAsync()` completes during application disposal; `ScopedTracker` disposed before `SingletonTracker`; no `Error` logs and no renderer dispose timeout during a normal close.
+- `failing-component` — an `IAsyncDisposable` component throws in `DisposeAsync` while the window is closing: the window closes without hanging, `ScopedTracker` is released during window disposal, and the captured `ILogger` output contains the component exception notification and the window disposal error with the original `InvalidOperationException` (and no renderer dispose timeout). The scenario is expected to log errors; the app still disposes cleanly and exits with code 0.
 
 Each check writes a `PASS`/`FAIL` line with a `Smoke exit=0` result and a per-scenario log under the output directory (`smoke-basic.log` or `smoke-async-dispose.log`).
 

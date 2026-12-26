@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Photino.Blazor;
 using Photino.NET;
@@ -75,15 +76,17 @@ public sealed class PhotinoBlazorWindowDisposeTests
 
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
+            var logger = NullLogger<PhotinoBlazorWindow>.Instance;
             var webViewManager = new PhotinoWebViewManager(
                 Window,
                 windowServices,
                 dispatcher,
                 new NullFileProvider(),
                 new RootComponentsCollection().JSComponents,
-                options);
+                options,
+                logger);
 
-            BlazorWindow = new PhotinoBlazorWindow(Window, webViewManager, new RootComponentsCollection(), windowServices, options.Value);
+            BlazorWindow = new PhotinoBlazorWindow(Window, webViewManager, new RootComponentsCollection(), windowServices, options.Value, logger);
             resourceHandler.Handler = BlazorWindow;
         }
 

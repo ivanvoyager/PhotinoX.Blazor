@@ -35,7 +35,8 @@ if ($buildExit -ne 0)
 
 $scenarios = @(
     @{ Name = "basic"; Args = @("--scenario=basic") },
-    @{ Name = "async-dispose"; Args = @("--scenario=async-dispose", "--dispose=async") }
+    @{ Name = "async-dispose"; Args = @("--scenario=async-dispose", "--dispose=async") },
+    @{ Name = "failing-component"; Args = @("--scenario=failing-component") }
 )
 
 $failed = $false
@@ -52,7 +53,7 @@ foreach ($scenario in $scenarios)
 
     $passCount = @($output | Where-Object { $_ -match '\] PASS ' }).Count
     $failCount = @($output | Where-Object { $_ -match '\] FAIL ' }).Count
-    $unexpectedCount = @($output | Where-Object { $_ -match '\bUNHANDLED\b|\bUNOBSERVED TASK\b|\bTIMEOUT\b' }).Count
+    $unexpectedCount = @($output | Where-Object { $_ -cmatch '\] (UNHANDLED:|UNOBSERVED TASK:|TIMEOUT )' }).Count
 
     $ok = ($exitCode -eq 0) -and ($failCount -eq 0) -and ($passCount -gt 0) -and ($unexpectedCount -eq 0)
     if (-not $ok)

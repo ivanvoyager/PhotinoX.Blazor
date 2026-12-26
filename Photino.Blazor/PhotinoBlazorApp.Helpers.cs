@@ -5,24 +5,31 @@ namespace Photino.Blazor;
 
 partial class PhotinoBlazorApp
 {
+    /// <summary>
+    /// Rejects starting the message loop when it is already running.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when the application is already running.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ThrowIfDisposingOrDisposed()
+    private void ThrowIfAlreadyRunning()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _state) != States.NotDisposed, this);
+        if (IsRunning)
+            ThrowApplicationAlreadyRunning();
     }
 
+    /// <summary>
+    /// Rejects disposal while the application message loop is running.
+    /// </summary>
+    /// <remarks>
+    /// The underlying Photino application cannot be disposed while it is running. Rejecting before disposal
+    /// starts keeps the application state unchanged, so the application can still be disposed after the run
+    /// loop exits.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when the application is running.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ThrowIfWindowsDisposed()
+    private void ThrowIfDisposingWhileRunning()
     {
-        if (Volatile.Read(ref _windowsDisposed) != 0)
-            ThrowApplicationDisposed();
-    }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ThrowApplicationDisposed()
-    {
-        throw new ObjectDisposedException(GetType().FullName);
+        if (IsRunning)
+            ThrowApplicationCannotDisposeWhileRunning();
     }
 
     [DoesNotReturn]
@@ -36,6 +43,13 @@ partial class PhotinoBlazorApp
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowApplicationAlreadyRunning()
     {
-        throw new InvalidOperationException("The Photino Blazor application is already running.");
+        throw new InvalidOperationException($"The {typeof(PhotinoBlazorApp).Name} is already running.");
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowApplicationCannotDisposeWhileRunning()
+    {
+        throw new InvalidOperationException($"The {typeof(PhotinoBlazorApp).Name} cannot be disposed while it is running.");
     }
 }

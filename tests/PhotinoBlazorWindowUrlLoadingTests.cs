@@ -1,7 +1,7 @@
-using System.Reflection;
-using Microsoft.AspNetCore.Components;
+﻿using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Photino.Blazor;
 using Photino.NET;
@@ -13,10 +13,6 @@ namespace PhotinoX.Blazor.Tests;
 [TestClass]
 public sealed class PhotinoBlazorWindowUrlLoadingTests
 {
-    private static readonly MethodInfo s_onNavigationStarting =
-        typeof(PhotinoWindow).GetMethod("OnNavigationStarting", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("PhotinoWindow.OnNavigationStarting was not found.");
-
     [TestMethod]
     public void StartupNavigation_SkipsUrlLoadingPolicyOnceIgnoringFragment()
     {
@@ -27,14 +23,14 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
 
         fixture.BlazorWindow.NavigateToStartUrl();
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/index.html#reported"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/index.html#reported"));
         Assert.AreEqual(0, urlLoadingCalls);
 
         // The startup URI is consumed by the matching navigation and must not suppress later navigations.
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/index.html"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/index.html"));
         Assert.AreEqual(1, urlLoadingCalls);
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/index.html#other"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/index.html#other"));
         Assert.AreEqual(2, urlLoadingCalls);
     }
 
@@ -48,14 +44,14 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
 
         fixture.BlazorWindow.NavigateToStartUrl();
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/other"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/other"));
         Assert.AreEqual(1, loadedUrls.Count);
         Assert.AreEqual(new Uri("app://localhost/other"), loadedUrls[0]);
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/start"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/start"));
         Assert.AreEqual(1, loadedUrls.Count);
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/start"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/start"));
         Assert.AreEqual(2, loadedUrls.Count);
     }
 
@@ -69,11 +65,11 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
 
         fixture.BlazorWindow.NavigateToStartUrl();
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/index.html?view=2"));
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/other"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/index.html?view=2"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/other"));
         Assert.AreEqual(2, loadedUrls.Count);
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, "app://localhost/index.html?view=1#fragment"));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting("app://localhost/index.html?view=1#fragment"));
         Assert.AreEqual(2, loadedUrls.Count);
     }
 
@@ -93,13 +89,8 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
 
         Assert.AreEqual(expectedUri, fixture.Window.StartUrl);
 
-        Assert.AreEqual(0, RaiseNavigationStarting(fixture.Window, expectedUri));
+        Assert.AreEqual(0, fixture.Window.OnNavigationStarting(expectedUri));
         Assert.AreEqual(0, urlLoadingCalls);
-    }
-
-    private static byte RaiseNavigationStarting(PhotinoWindow window, string uri)
-    {
-        return (byte)s_onNavigationStarting.Invoke(window, [uri])!;
     }
 
     private sealed class WindowFixture : IDisposable
@@ -116,6 +107,7 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
             var services = new PhotinoWindowServiceProvider(_rootServices, resourceHandler, options.Value.AppBaseUri);
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
+            var logger = NullLogger<PhotinoBlazorWindow>.Instance;
 
             WebViewManager = new PhotinoWebViewManager(
                 Window,
@@ -123,14 +115,16 @@ public sealed class PhotinoBlazorWindowUrlLoadingTests
                 dispatcher,
                 new NullFileProvider(),
                 new RootComponentsCollection().JSComponents,
-                options);
+                options,
+                logger);
 
             BlazorWindow = new PhotinoBlazorWindow(
                 Window,
                 WebViewManager,
                 new RootComponentsCollection(),
                 services,
-                options.Value);
+                options.Value,
+                logger);
 
             resourceHandler.Handler = BlazorWindow;
         }

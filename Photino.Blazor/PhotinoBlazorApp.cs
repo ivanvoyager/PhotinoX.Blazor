@@ -1,9 +1,10 @@
-using System.Diagnostics;
-using Microsoft.AspNetCore.Components;
+﻿using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Photino.NET;
 using PhotinoX.App;
@@ -15,24 +16,17 @@ namespace Photino.Blazor;
 /// </summary>
 public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
 {
-    private static class States
-    {
-        public const int NotDisposed = 0;// default value of _state
-        public const int Disposing = 1;
-        public const int Disposed = 2;
-    }
-
     private readonly List<PhotinoBlazorWindow> _blazorWindows = [];
 #if NET9_0_OR_GREATER
-    private readonly Lock _disposeLock = new();
+    private readonly Lock _lifecycleLock = new();
 #else
-    private readonly object _disposeLock = new();
+    private readonly object _lifecycleLock = new();
 #endif
-    private Task? _disposeTask;
+    private TaskCompletionSource? _disposeCompletion;
+    private TaskCompletionSource? _blazorDisposeCompletion;
     private Task? _windowDisposeTask;
     private PhotinoBlazorWindow? _mainBlazorWindow;
     private int _isRunning;
-    private int _state;
     private int _windowsDisposed;
     private readonly PhotinoApp _app;
 
@@ -85,6 +79,11 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     public PhotinoWindow MainWindow => MainBlazorWindow.Window;
 
     /// <summary>
+    /// Gets the underlying <see cref="PhotinoApp"/> wrapped by this Blazor application.
+    /// </summary>
+    internal PhotinoApp UnderlyingApp => _app;
+
+    /// <summary>
     /// Gets the number of Blazor windows currently tracked by the application.
     /// </summary>
     internal int BlazorWindowCount
@@ -96,6 +95,26 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the application message loop is running.
+    /// </summary>
+    internal bool IsRunning => Volatile.Read(ref _isRunning) != 0;
+
+    /// <summary>
+    /// Gets a value indicating whether the application has started disposal.
+    /// </summary>
+    /// <remarks>
+    /// This check rejects requests started after disposal; it does not synchronize requests that are
+    /// already running concurrently with disposal.
+    /// </remarks>
+    internal bool IsDisposed => Volatile.Read(ref _disposeCompletion) is not null;
+
+    /// <summary>
+    /// Creates the main Blazor window and adds the configured root components to it.
+    /// </summary>
+    /// <param name="rootComponents">The root components to host in the main window.</param>
+    /// <param name="configureMainWindow">An optional delegate used to configure the main window before its WebView is initialized.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="rootComponents"/> is <see langword="null"/>.</exception>
     internal void Initialize(RootComponentsCollection rootComponents, Action<PhotinoWindow>? configureMainWindow)
     {
         ArgumentNullException.ThrowIfNull(rootComponents);
@@ -131,8 +150,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <exception cref="KeyNotFoundException">Thrown when the specified named window configuration is not found.</exception>
     public PhotinoBlazorWindow CreateWindow(string? configurationName = null, Action<PhotinoWindow>? configure = null)
     {
-        ThrowIfDisposingOrDisposed();
-        ThrowIfWindowsDisposed();
+        ObjectDisposedException.ThrowIf(IsDisposed || Volatile.Read(ref _windowsDisposed) != 0, this);
 
         if (configurationName is not null)
             ArgumentException.ThrowIfNullOrWhiteSpace(configurationName);
@@ -140,6 +158,28 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         return CreateWindowCore(MainWindow, configurationName, configure);
     }
 
+    /// <summary>
+    /// Creates a Blazor window with its WebView manager and window-scoped services and tracks it for disposal.
+    /// </summary>
+    /// <param name="parent">
+    /// The window that owns the new window, or <see langword="null"/> for the main window.
+    /// </param>
+    /// <param name="configurationName">
+    /// The optional name of the window configuration to apply to a child window. It is not used for the main
+    /// window, which is configured from the main window settings instead.
+    /// </param>
+    /// <param name="configure">An optional delegate used to configure the window before its WebView is initialized.</param>
+    /// <param name="jsComponents">
+    /// The JavaScript component store to share with the main window, or <see langword="null"/> to give the new
+    /// window its own store.
+    /// </param>
+    /// <returns>The created and tracked Blazor window.</returns>
+    /// <remarks>
+    /// When creation fails before the window is tracked, the partially created WebView manager and window
+    /// services are released by <see cref="CleanupFailedWindowCreation"/>.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">Thrown when disposal of the windows has already started.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when the named window configuration is not found.</exception>
     private PhotinoBlazorWindow CreateWindowCore(
         PhotinoWindow? parent,
         string? configurationName,
@@ -187,6 +227,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
 
             var resourceHandler = new PhotinoWindowResourceHandler();
             var options = Services.GetRequiredService<IOptions<PhotinoBlazorOptions>>();
+            var logger = CreateWindowLogger();
 
             windowServices = new PhotinoWindowServiceProvider(Services, resourceHandler, options.Value.AppBaseUri);
 
@@ -196,30 +237,30 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
                 dispatcher,
                 windowServices.GetRequiredService<IFileProvider>(),
                 rootComponents.JSComponents,
-                options);
+                options,
+                logger);
 
-            blazorWindow = new PhotinoBlazorWindow(window, webViewManager, rootComponents, windowServices, options.Value);
+            blazorWindow = new PhotinoBlazorWindow(window, webViewManager, rootComponents, windowServices, options.Value, logger);
             var createdWindow = blazorWindow;
 
             resourceHandler.Handler = createdWindow;
 
             window.RegisterCustomSchemeHandler(options.Value.AppBaseUri.Scheme, createdWindow.HandleWebRequest);
 
-            bool disposeWindow;
+            bool windowsDisposed;
 
             lock (_blazorWindows)
             {
-                disposeWindow = Volatile.Read(ref _windowsDisposed) != 0;
+                windowsDisposed = Volatile.Read(ref _windowsDisposed) != 0;
 
-                if (!disposeWindow)
+                if (!windowsDisposed)
                     _blazorWindows.Add(createdWindow);
             }
 
-            if (disposeWindow)
-            {
+            if (windowsDisposed)
                 createdWindow.DisposeAsyncCore().GetAwaiter().GetResult();
-                ThrowApplicationDisposed();
-            }
+
+            ObjectDisposedException.ThrowIf(windowsDisposed, this);
 
             window.RegisterClosedHandler((_, _) => StartWindowDisposal(createdWindow));
 
@@ -227,9 +268,19 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         }
         catch
         {
-            CleanupFailedWindowCreation(window, blazorWindow, webViewManager, windowServices);
+            CleanupFailedWindowCreation(blazorWindow, webViewManager, windowServices);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Creates the logger shared by a Blazor window and its WebView manager.
+    /// </summary>
+    /// <returns>The logger for the window, or a no-op logger when the application has no logging configured.</returns>
+    private ILogger<PhotinoBlazorWindow> CreateWindowLogger()
+    {
+        return Services.GetService<ILoggerFactory>()?.CreateLogger<PhotinoBlazorWindow>()
+            ?? NullLogger<PhotinoBlazorWindow>.Instance;
     }
 
     /// <summary>
@@ -238,13 +289,13 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <see cref="PhotinoWindow"/> does not own native resources before <see cref="PhotinoWindow.Initialize"/>:
     /// it only stores managed startup parameters. Cleanup therefore releases only the partially created Blazor resources.
+    /// A cleanup failure is logged through the window logger category, which does not depend on the window having
+    /// been created.
     /// </remarks>
-    /// <param name="window">The Photino window being created, if any.</param>
     /// <param name="blazorWindow">The created Blazor window, if any.</param>
     /// <param name="webViewManager">The created WebView manager, if any.</param>
     /// <param name="windowServices">The created window service provider, if any.</param>
     private void CleanupFailedWindowCreation(
-        PhotinoWindow? window,
         PhotinoBlazorWindow? blazorWindow,
         PhotinoWebViewManager? webViewManager,
         PhotinoWindowServiceProvider? windowServices)
@@ -279,11 +330,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            var message = $"Error cleaning up failed Photino Blazor window creation: {ex}";
-            if (window is not null)
-                window.Log(message);
-            else
-                Trace.WriteLine(message);
+            CreateWindowLogger().LogError(ex, "Error cleaning up after the creation of a Blazor window failed.");
         }
     }
 
@@ -355,10 +402,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// </exception>
     public int Run()
     {
-        ThrowIfDisposingOrDisposed();
-
-        if (Interlocked.CompareExchange(ref _isRunning, 1, 0) != 0)
-            ThrowApplicationAlreadyRunning();
+        TryBeginRun();
 
         try
         {
@@ -368,7 +412,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         }
         finally
         {
-            Volatile.Write(ref _isRunning, 0);
+            EndRun();
         }
     }
 
@@ -377,45 +421,48 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// If asynchronous disposal is already in progress, this method waits for it to complete.
+    /// Blazor cleanup and underlying application disposal both run; if more than one step fails, every exception
+    /// is preserved in an <see cref="AggregateException"/>.
     /// Do not call <see cref="Dispose"/> or synchronously wait for <see cref="DisposeAsync"/> from a
     /// <see cref="PhotinoBlazorAppBuilder.ConfigureBeforeDispose"/> callback: disposal is already in progress,
     /// and waiting for it from that callback would deadlock.
+    /// Do not dispose the underlying <see cref="PhotinoApp"/> from that callback either: its before-dispose hook
+    /// waits for the Blazor cleanup that is running the callback.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running. Disposal does not change the application state in that case.
+    /// </exception>
     public void Dispose()
     {
-        if (!TryBeginDispose(out var completion, out var disposeTask))
+        if (!TryBeginDispose(out var completion))
         {
-            disposeTask.GetAwaiter().GetResult();
+            completion.Task.GetAwaiter().GetResult();
             return;
         }
 
-        Exception? exception = null;
+        List<Exception>? exceptions = null;
+
         try
         {
-            try
-            {
-                DisposeBlazor();
-            }
-            finally
-            {
-                _app.Dispose();
-            }
+            DisposeBlazor();
         }
         catch (Exception ex)
         {
-            exception = ex;
+            (exceptions ??= []).Add(ex);
         }
-        finally
+
+        try
         {
-            Volatile.Write(ref _state, States.Disposed);
+            _app.Dispose();
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
         }
 
-        if (exception is not null)
-            completion.SetException(exception);
-        else
-            completion.SetResult();
+        CompleteDisposal(completion, exceptions);
 
-        disposeTask.GetAwaiter().GetResult();
+        completion.Task.GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -425,42 +472,91 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <remarks>
     /// Concurrent calls to this method return and await the same in-flight disposal task. If synchronous
     /// disposal is already in progress, the returned task completes when that disposal finishes.
+    /// Blazor cleanup and underlying application disposal both run; if more than one step fails, every exception
+    /// is preserved in an <see cref="AggregateException"/>.
     /// Do not call <see cref="Dispose"/> or synchronously wait for <see cref="DisposeAsync"/> from a
     /// <see cref="PhotinoBlazorAppBuilder.ConfigureBeforeDispose"/> callback: disposal is already in progress,
     /// and waiting for it from that callback would deadlock.
+    /// Do not dispose the underlying <see cref="PhotinoApp"/> from that callback either: its before-dispose hook
+    /// waits for the Blazor cleanup that is running the callback.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running. Disposal does not change the application state in that case.
+    /// </exception>
     public ValueTask DisposeAsync()
     {
-        if (!TryBeginDispose(out var completion, out var disposeTask))
-            return new ValueTask(disposeTask);
+        if (!TryBeginDispose(out var completion))
+            return new ValueTask(completion.Task);
 
         _ = DisposeAsyncCore(completion);
-        return new ValueTask(disposeTask);
+        return new ValueTask(completion.Task);
+    }
+
+    /// <summary>
+    /// Moves the application into the running state.
+    /// </summary>
+    /// <remarks>
+    /// The running and disposing transitions share one lock, so starting the message loop and starting
+    /// disposal are mutually exclusive: whichever transition wins first is observed by the other one.
+    /// <see cref="Run"/> calls this method before touching native resources; tests use it together with
+    /// <see cref="EndRun"/> to exercise lifecycle guards without starting the native message loop.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">Thrown when disposal has already started.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the application is already running.</exception>
+    internal void TryBeginRun()
+    {
+        lock (_lifecycleLock)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed || Volatile.Read(ref _windowsDisposed) != 0, this);
+            ThrowIfAlreadyRunning();
+
+            Volatile.Write(ref _isRunning, 1);
+        }
+    }
+
+    /// <summary>
+    /// Moves the application back to the idle state after the message loop exits.
+    /// </summary>
+    internal void EndRun()
+    {
+        Volatile.Write(ref _isRunning, 0);
     }
 
     /// <summary>
     /// Starts a single application disposal operation or returns the task of an operation already in progress.
     /// </summary>
-    /// <param name="completion">The completion source owned by the caller that starts disposal.</param>
-    /// <param name="disposeTask">The shared application disposal task.</param>
+    /// <remarks>
+    /// The running check and the state transition share one lock with <see cref="TryBeginRun"/>, so disposal
+    /// cannot start while the message loop is running and the message loop cannot start once disposal began.
+    /// Callers that join a disposal already in progress return the shared completion before the running check
+    /// is considered.
+    /// </remarks>
+    /// <param name="completion">
+    /// The completion source of the application disposal, whether this call started it or not; its task is the
+    /// shared application disposal task. The caller must complete it only when the method returns
+    /// <see langword="true"/>.
+    /// </param>
     /// <returns>
     /// <see langword="true"/> if the caller must start disposal and complete <paramref name="completion"/>;
     /// otherwise, <see langword="false"/> when disposal was already started.
     /// </returns>
-    private bool TryBeginDispose(out TaskCompletionSource completion, out Task disposeTask)
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the application is running and disposal has not started yet. Disposal does not change the
+    /// application state in that case.
+    /// </exception>
+    private bool TryBeginDispose(out TaskCompletionSource completion)
     {
-        lock (_disposeLock)
+        lock (_lifecycleLock)
         {
-            if (_disposeTask is not null)
+            if (_disposeCompletion is not null)
             {
-                completion = null!;
-                disposeTask = _disposeTask;
+                completion = _disposeCompletion;
                 return false;
             }
 
-            Volatile.Write(ref _state, States.Disposing);
-            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            disposeTask = _disposeTask = completion.Task;
+            ThrowIfDisposingWhileRunning();
+
+            completion = _disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return true;
         }
     }
@@ -471,26 +567,115 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     /// <param name="completion">The completion source published by <see cref="TryBeginDispose"/>.</param>
     private async Task DisposeAsyncCore(TaskCompletionSource completion)
     {
+        List<Exception>? exceptions = null;
+
+        try
+        {
+            await DisposeBlazorAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        try
+        {
+            await _app.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            (exceptions ??= []).Add(ex);
+        }
+
+        CompleteDisposal(completion, exceptions);
+    }
+
+    /// <summary>
+    /// Completes the application disposal with the failures collected from the disposal steps.
+    /// </summary>
+    /// <param name="completion">The completion source of the application disposal.</param>
+    /// <param name="exceptions">
+    /// The failures observed while disposing, in disposal order, or <see langword="null"/> when every step
+    /// succeeded.
+    /// </param>
+    /// <remarks>
+    /// A single failure is reported as the original exception object. Multiple failures are reported as an
+    /// <see cref="AggregateException"/> that preserves each step's exception without unwrapping it.
+    /// </remarks>
+    private static void CompleteDisposal(TaskCompletionSource completion, List<Exception>? exceptions)
+    {
+        if (exceptions is null)
+            completion.SetResult();
+        else if (exceptions.Count == 1)
+            completion.SetException(exceptions[0]);
+        else
+            completion.SetException(new AggregateException($"Disposing the {typeof(PhotinoBlazorApp).Name} failed.", exceptions));
+    }
+
+    /// <summary>
+    /// Runs Blazor cleanup synchronously: before-dispose callbacks, Blazor window disposal, and state reset.
+    /// </summary>
+    /// <remarks>
+    /// Called by <see cref="Dispose"/> and by the underlying application's before-dispose hook, so windows are
+    /// released even when the underlying application is disposed directly. The first caller owns the cleanup;
+    /// concurrent callers wait for it to finish instead of invoking the before-dispose callbacks again.
+    /// </remarks>
+    internal void DisposeBlazor()
+    {
+        if (!TryBeginBlazorDispose(out var completion))
+        {
+            completion.Task.GetAwaiter().GetResult();
+            return;
+        }
+
+        _ = DisposeBlazorCoreAsync(completion);
+        completion.Task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Disposes Blazor resources asynchronously: before-dispose callbacks, waiting for Blazor window disposal, and state reset.
+    /// </summary>
+    /// <returns>The shared task that completes when Blazor cleanup finishes.</returns>
+    private ValueTask DisposeBlazorAsync()
+    {
+        if (!TryBeginBlazorDispose(out var completion))
+            return new ValueTask(completion.Task);
+
+        _ = DisposeBlazorCoreAsync(completion);
+        return new ValueTask(completion.Task);
+    }
+
+    /// <summary>
+    /// Disposes the Blazor resources owned by this caller and completes the shared cleanup task.
+    /// </summary>
+    /// <param name="completion">The completion source published by <see cref="TryBeginBlazorDispose"/>.</param>
+    private async Task DisposeBlazorCoreAsync(TaskCompletionSource completion)
+    {
         Exception? exception = null;
 
         try
         {
+            var state = Services.GetRequiredService<PhotinoBlazorAppState>();
             try
             {
-                await DisposeBlazorAsync().ConfigureAwait(false);
+                state.BeforeDispose?.Invoke(this);
             }
             finally
             {
-                await _app.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await DisposeWindowsAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    state.BeforeDispose = null;
+                    state.App = null;
+                }
             }
         }
         catch (Exception ex)
         {
             exception = ex;
-        }
-        finally
-        {
-            Volatile.Write(ref _state, States.Disposed);
         }
 
         if (exception is not null)
@@ -500,52 +685,28 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs Blazor cleanup synchronously: before-dispose callbacks, Blazor window disposal, and state reset.
+    /// Starts a single Blazor cleanup operation or returns the completion of the cleanup already in progress.
     /// </summary>
-    private void DisposeBlazor()
+    /// <param name="completion">
+    /// The completion source of the Blazor cleanup, whether this call started it or not. The caller must complete
+    /// it only when the method returns <see langword="true"/>.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> if the caller must run the cleanup and complete <paramref name="completion"/>;
+    /// otherwise, <see langword="false"/> when cleanup was already started.
+    /// </returns>
+    private bool TryBeginBlazorDispose(out TaskCompletionSource completion)
     {
-        var state = Services.GetRequiredService<PhotinoBlazorAppState>();
-        try
+        lock (_lifecycleLock)
         {
-            state.BeforeDispose?.Invoke(this);
-        }
-        finally
-        {
-            try
+            if (_blazorDisposeCompletion is not null)
             {
-                DisposeWindows();
+                completion = _blazorDisposeCompletion;
+                return false;
             }
-            finally
-            {
-                MarkDisposed();
-                state.BeforeDispose = null;
-                state.App = null;
-            }
-        }
-    }
 
-    /// <summary>
-    /// Runs Blazor cleanup asynchronously: before-dispose callbacks, waiting for Blazor window disposal, and state reset.
-    /// </summary>
-    private async ValueTask DisposeBlazorAsync()
-    {
-        var state = Services.GetRequiredService<PhotinoBlazorAppState>();
-        try
-        {
-            state.BeforeDispose?.Invoke(this);
-        }
-        finally
-        {
-            try
-            {
-                await DisposeWindowsAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                MarkDisposed();
-                state.BeforeDispose = null;
-                state.App = null;
-            }
+            completion = _blazorDisposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return true;
         }
     }
 
@@ -634,25 +795,18 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Removes a window from the tracked list when its disposal completes and logs a disposal failure once.
+    /// Removes a window from the tracked list when its disposal completes.
     /// </summary>
     /// <param name="window">The Blazor window whose disposal completed.</param>
     /// <param name="disposeTask">The completed window disposal task.</param>
+    /// <remarks>
+    /// The window logs its own disposal failure; reading the exception here only marks it as observed.
+    /// </remarks>
     private void CompleteWindowDisposal(PhotinoBlazorWindow window, Task disposeTask)
     {
-        bool removed;
         lock (_blazorWindows)
-            removed = _blazorWindows.Remove(window);
+            _ = _blazorWindows.Remove(window);
 
-        if (removed && disposeTask.Exception is { } exception)
-            window.Window.Log($"Error disposing Photino Blazor window: {exception}");
-    }
-
-    /// <summary>
-    /// Marks the application as disposed without starting or waiting for disposal work.
-    /// </summary>
-    internal void MarkDisposed()
-    {
-        Volatile.Write(ref _state, States.Disposed);
+        _ = disposeTask.Exception;
     }
 }

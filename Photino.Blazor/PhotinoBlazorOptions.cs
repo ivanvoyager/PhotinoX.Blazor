@@ -20,6 +20,21 @@ public sealed class PhotinoBlazorOptions
     public string HostPage { get; set; } = "index.html";
 
     /// <summary>
+    /// Gets or sets how long window disposal waits for the Blazor renderer to finish before it continues.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The default is 5 seconds. Set <see cref="Timeout.InfiniteTimeSpan"/> to wait for the renderer without a time limit.
+    /// </para>
+    /// <para>
+    /// When the timeout elapses, a warning is logged and window disposal continues; a renderer failure that happens
+    /// later is logged and does not change the completed disposal result. The value must be positive or
+    /// <see cref="Timeout.InfiniteTimeSpan"/>.
+    /// </para>
+    /// </remarks>
+    public TimeSpan RendererDisposeTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// Gets the URI schemes that may be handed to the operating system when a URL is opened externally.
     /// </summary>
     /// <remarks>

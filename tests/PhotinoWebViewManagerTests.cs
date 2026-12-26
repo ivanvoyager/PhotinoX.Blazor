@@ -1,7 +1,9 @@
-using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using Photino.Blazor;
@@ -14,9 +16,68 @@ namespace PhotinoX.Blazor.Tests;
 [TestClass]
 public sealed class PhotinoWebViewManagerTests
 {
-    private static readonly MethodInfo s_sendMessage =
-        typeof(PhotinoWebViewManager).GetMethod("SendMessage", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("PhotinoWebViewManager.SendMessage was not found.");
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SendMessage")]
+    private static extern void SendMessage(PhotinoWebViewManager manager, string message);
+
+    [TestMethod]
+    public void IsBlazorMessage_RejectsEmptyAndNullAndAcceptsProtocolMessage()
+    {
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorMessage(string.Empty));
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorMessage(null));
+        Assert.IsTrue(PhotinoWebViewManager.IsBlazorMessage("__bwv:test"));
+    }
+
+    [TestMethod]
+    public void IsBlazorUnhandledExceptionNotification_RequiresExactPrefix()
+    {
+        Assert.IsTrue(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification(
+            """__bwv:["NotifyUnhandledException","boom","stack"]"""));
+        Assert.IsTrue(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification(
+            "__bwv:[\"NotifyUnhandledException\","));
+
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification("""__bwv:["RenderBatch",1,"AAAA"]"""));
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification("""__bwv:["NotifyUnhandledException"]"""));
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification("NotifyUnhandledException"));
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification(string.Empty));
+        Assert.IsFalse(PhotinoWebViewManager.IsBlazorUnhandledExceptionNotification(null));
+    }
+
+    [TestMethod]
+    public void TryParseUnhandledExceptionNotificationPayload_ReadsEscapedMessageAndStackTrace()
+    {
+        var message = """__bwv:["NotifyUnhandledException","boom \"quoted\"\nsecond line","   at Sample.DisposeAsync()"]""";
+
+        var parsed = PhotinoWebViewManager.TryParseUnhandledExceptionNotificationPayload(message, out var notification);
+
+        Assert.IsTrue(parsed);
+        Assert.AreEqual("boom \"quoted\"\nsecond line", notification.Message);
+        Assert.AreEqual("   at Sample.DisposeAsync()", notification.StackTrace);
+    }
+
+    [TestMethod]
+    public void TryParseUnhandledExceptionNotificationPayload_AllowsMissingStackTrace()
+    {
+        var message = """__bwv:["NotifyUnhandledException","boom",null]""";
+
+        var parsed = PhotinoWebViewManager.TryParseUnhandledExceptionNotificationPayload(message, out var notification);
+
+        Assert.IsTrue(parsed);
+        Assert.AreEqual("boom", notification.Message);
+        Assert.IsNull(notification.StackTrace);
+    }
+
+    [TestMethod]
+    [DataRow("__bwv:[\"NotifyUnhandledException\",\"boom\"]", DisplayName = "Missing stack trace element")]
+    [DataRow("__bwv:[\"NotifyUnhandledException\",", DisplayName = "Truncated payload")]
+    [DataRow("__bwv:[\"NotifyUnhandledException\",\"boom\",\"stack\"", DisplayName = "Unterminated array")]
+    [DataRow("__bwv:not json", DisplayName = "Not JSON")]
+    [DataRow("__bwv:[\"RenderBatch\",1,\"AAAA\"]", DisplayName = "Other IPC message")]
+    [DataRow("NotifyUnhandledException", DisplayName = "No IPC prefix")]
+    [DataRow("", DisplayName = "Empty message")]
+    public void TryParseUnhandledExceptionNotificationPayload_ReturnsFalseForUnreadablePayload(string message)
+    {
+        Assert.IsFalse(PhotinoWebViewManager.TryParseUnhandledExceptionNotificationPayload(message, out _));
+    }
 
     [TestMethod]
     public async Task SendMessage_AfterMessagePumpsStopped_ThrowsJSDisconnectedException()
@@ -25,11 +86,45 @@ public sealed class PhotinoWebViewManagerTests
 
         await fixture.Manager.DisposeAsync();
 
-        var invocation = Assert.ThrowsExactly<TargetInvocationException>(
-            () => s_sendMessage.Invoke(fixture.Manager, ["__bwv:test"]));
+        var exception = Assert.ThrowsExactly<JSDisconnectedException>(
+            () => SendMessage(fixture.Manager, "__bwv:test"));
 
-        Assert.IsInstanceOfType<JSDisconnectedException>(invocation.InnerException);
-        Assert.AreEqual("The Photino WebView message pump has been stopped.", invocation.InnerException!.Message);
+        Assert.AreEqual("The Photino WebView message pump has been stopped.", exception.Message);
+    }
+
+    [TestMethod]
+    public async Task SendMessage_UnhandledExceptionNotificationAfterMessagePumpsStopped_LogsWithoutThrowing()
+    {
+        var log = new CapturingLoggerProvider();
+        using var fixture = new ManagerFixture(log.CreateLogger("PhotinoX.Blazor.Tests"));
+        var notification = """__bwv:["NotifyUnhandledException","component failure","   at Sample.DisposeAsync()"]""";
+
+        await fixture.Manager.DisposeAsync();
+
+        SendMessage(fixture.Manager, notification);
+
+        var entries = log.Entries;
+        Assert.AreEqual(1, entries.Count);
+        Assert.AreEqual(LogLevel.Error, entries[0].Level);
+        StringAssert.Contains(entries[0].Message, "component failure");
+        StringAssert.Contains(entries[0].Message, "at Sample.DisposeAsync()");
+    }
+
+    [TestMethod]
+    public async Task SendMessage_UnreadableUnhandledExceptionNotificationAfterMessagePumpsStopped_LogsPayloadWithoutThrowing()
+    {
+        var log = new CapturingLoggerProvider();
+        using var fixture = new ManagerFixture(log.CreateLogger("PhotinoX.Blazor.Tests"));
+        var notification = "__bwv:[\"NotifyUnhandledException\",\"component failure";
+
+        await fixture.Manager.DisposeAsync();
+
+        SendMessage(fixture.Manager, notification);
+
+        var entries = log.Entries;
+        Assert.AreEqual(1, entries.Count);
+        Assert.AreEqual(LogLevel.Error, entries[0].Level);
+        StringAssert.Contains(entries[0].Message, "component failure");
     }
 
     [TestMethod]
@@ -101,7 +196,7 @@ public sealed class PhotinoWebViewManagerTests
         private readonly ServiceProvider _rootServices;
         private readonly PhotinoWindowServiceProvider _services;
 
-        public ManagerFixture()
+        public ManagerFixture(ILogger? logger = null)
         {
             _rootServices = new ServiceCollection().BuildServiceProvider();
             var options = Options.Create(new PhotinoBlazorOptions());
@@ -119,7 +214,8 @@ public sealed class PhotinoWebViewManagerTests
                 dispatcher,
                 new NullFileProvider(),
                 new RootComponentsCollection().JSComponents,
-                options);
+                options,
+                logger ?? NullLogger<PhotinoBlazorWindow>.Instance);
         }
 
         public PhotinoWebViewManager Manager { get; }

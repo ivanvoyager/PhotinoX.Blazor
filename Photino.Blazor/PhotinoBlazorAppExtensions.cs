@@ -40,30 +40,7 @@ public static class PhotinoBlazorAppExtensions
             appBuilder.Services.AddBlazorDesktop();
             appBuilder.Services.AddSingleton<PhotinoBlazorAppState>();
             appBuilder.ConfigureBeforeDispose(app =>
-            {
-                var state = app.Services.GetRequiredService<PhotinoBlazorAppState>();
-                var blazorApp = state.App;
-                try
-                {
-                    if (blazorApp is null)
-                        return;
-
-                    try
-                    {
-                        state.BeforeDispose?.Invoke(blazorApp);
-                    }
-                    finally
-                    {
-                        blazorApp.DisposeWindows();
-                    }
-                }
-                finally
-                {
-                    blazorApp?.MarkDisposed();
-                    state.BeforeDispose = null;
-                    state.App = null;
-                }
-            });
+                app.Services.GetRequiredService<PhotinoBlazorAppState>().App?.DisposeBlazor());
             appBuilder.ConfigureApplication(application => application.ShutdownMode = PhotinoShutdownMode.OnMainWindowClose);
 
             return new PhotinoBlazorAppBuilder(appBuilder);

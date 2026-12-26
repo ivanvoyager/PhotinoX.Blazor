@@ -90,6 +90,8 @@ public sealed partial class PhotinoBlazorAppBuilder
     /// Callbacks must not call <see cref="PhotinoBlazorApp.Dispose"/> or synchronously wait for
     /// <see cref="PhotinoBlazorApp.DisposeAsync"/> on the same application: disposal is already in progress,
     /// and waiting for it from a callback would deadlock.
+    /// Callbacks must not dispose the underlying <see cref="PhotinoApp"/> either: its before-dispose hook
+    /// waits for the Blazor cleanup that is currently running the callback, which would deadlock.
     /// </remarks>
     public PhotinoBlazorAppBuilder ConfigureBeforeDispose(Action<PhotinoBlazorApp> callback)
     {
@@ -195,9 +197,23 @@ public sealed partial class PhotinoBlazorAppBuilder
         }
         catch (Exception ex)
         {
-            var message = $"Exception during cleanup after Photino Blazor application build failure: {ex}";
-            Trace.WriteLine(message);
-            Debug.Fail(message);
+            TraceSafeDisposeFailure($"Exception during cleanup after {typeof(PhotinoBlazorApp).Name} build failure", ex);
+        }
+
+        try
+        {
+            app.Application.ResetCurrent();
+        }
+        catch (Exception ex)
+        {
+            TraceSafeDisposeFailure($"Exception during registration reset after {typeof(PhotinoBlazorApp).Name} build failure", ex);
+        }
+
+        static void TraceSafeDisposeFailure(string message, Exception exception)
+        {
+            var text = $"{message}: {exception}";
+            Trace.WriteLine(text);
+            Debug.Fail(text);
         }
     }
 }

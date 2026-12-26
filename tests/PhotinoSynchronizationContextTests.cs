@@ -442,6 +442,35 @@ public sealed class PhotinoSynchronizationContextTests
     }
 
     [TestMethod]
+    public async Task InvokeAsync_WhenDispatcherUnavailable_ExecutesOnCallingThread()
+    {
+        var context = new PhotinoBlazorSynchronizationContext(new RejectingUiDispatcher());
+        var asyncLocal = new AsyncLocal<string?>();
+        var callerThread = -1;
+        var callbackThread = -1;
+        SynchronizationContext? observedContext = null;
+        string? observedValue = null;
+
+        await Task.Run(async () =>
+        {
+            callerThread = Environment.CurrentManagedThreadId;
+            asyncLocal.Value = "fallback";
+            await context.InvokeAsync(() =>
+            {
+                callbackThread = Environment.CurrentManagedThreadId;
+                observedContext = SynchronizationContext.Current;
+                observedValue = asyncLocal.Value;
+            });
+        }).WaitAsync(s_timeout);
+
+        // With native dispatch unavailable the context runs the work item on the calling thread,
+        // preserving serialization and ExecutionContext but not UI-thread affinity.
+        Assert.AreEqual(callerThread, callbackThread);
+        Assert.AreSame(context, observedContext);
+        Assert.AreEqual("fallback", observedValue);
+    }
+
+    [TestMethod]
     public async Task PhotinoBlazorDispatcher_InvokeAsyncFromBackgroundThread_PreservesExecutionContext()
     {
         using var uiDispatcher = new TestUiDispatcher();

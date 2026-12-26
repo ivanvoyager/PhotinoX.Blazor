@@ -48,7 +48,7 @@ OS-native WebView
 
 1. `PhotinoApp.CreateBuilder(options, useDefaults)` creates the `PhotinoX.App` builder with configuration, environment, logging, and optional application initialization services.
 2. `AddBlazorDesktop()` registers the Blazor-specific services:
-   - `PhotinoBlazorOptions` bound from `PhotinoX:Blazor`, with validation on start: `AppBaseUri` must be absolute, use a custom scheme (not `http`, `https`, or `file`), end with `/`, and contain no query or fragment; `HostPage` must not be empty.
+   - `PhotinoBlazorOptions` bound from `PhotinoX:Blazor`, with validation on start: `AppBaseUri` must be absolute, use a custom scheme (not `http`, `https`, or `file`), end with `/`, and contain no query or fragment; `HostPage` must not be empty; `RendererDisposeTimeout` must be positive or `Timeout.InfiniteTimeSpan`.
    - A default singleton `IFileProvider` backed by `PhysicalFileProvider(PhotinoEnvironment.WebRootPath)`.
    - Window-scoped services via `AddPhotinoWindowServices()`.
    - Blazor WebView services via `AddBlazorWebView()`.
@@ -143,9 +143,9 @@ The base `WebViewManager` owns the Blazor renderer and JS interop IPC. `PhotinoW
 - `NavigateCore(Uri)` loads the absolute URI in the native window.
 - `SendMessage(string)` writes renderer messages into the outgoing message channel; it throws `JSDisconnectedException` when the message pumps are stopped, the native window is closed, or the channel no longer accepts writes.
 - `MessageReceived(uri, message)` from the base pipeline is invoked by the incoming message pump with the native window's top-level URI.
-- `DisposeAsyncCore()` stops the message pumps, disposes the base WebView manager with a 5-second timeout, waits for both pumps, and disposes the pump cancellation source.
+- `DisposeAsyncCore()` stops the message pumps, disposes the base WebView manager with a configurable timeout, waits for both pumps, and disposes the pump cancellation source.
 
-Renderer disposal is bounded by `s_rendererDisposeTimeout = 5 seconds`. `DisposeBaseAsyncWithTimeout()` waits for `base.DisposeAsyncCore().AsTask()` and a timeout task. If the base disposal finishes first, the timeout is cancelled and the base task is awaited normally. If the timeout wins, a log message is written, disposal continues, and a continuation observes a late fault (logging it unless it is an expected shutdown exception). This means disposal does not block indefinitely on a stuck renderer, but a timed-out renderer may still complete or fail after `DisposeAsyncCore()` returns.
+Renderer disposal is bounded by `PhotinoBlazorOptions.RendererDisposeTimeout` (5 seconds by default; `Timeout.InfiniteTimeSpan` waits for the renderer without a time limit). `DisposeAsyncCoreWithTimeout()` waits for `base.DisposeAsyncCore().AsTask()` and a timeout task. If the base disposal finishes first, the timeout is cancelled and the base task is awaited normally. If the timeout wins, a warning is written, disposal continues, and a continuation observes a late fault (logging it unless it is an expected shutdown exception). This means disposal does not block indefinitely on a stuck renderer, but a timed-out renderer may still complete or fail after `DisposeAsyncCore()` returns.
 
 `IsExpectedWebViewShutdownException` treats the following as expected shutdown behavior: `JSDisconnectedException`, `OperationCanceledException` whose token matches the WebView manager's cancellation token, and `AggregateException` whose inner exceptions are all expected. This matters because components may still issue JS interop while the renderer is being disposed after the message pumps have stopped.
 
@@ -220,7 +220,7 @@ Message flow:
 `PhotinoWebViewManager.DisposeAsyncCore()` disposes in this order:
 
 1. `StopAcceptingMessages()`.
-2. `DisposeBaseAsyncWithTimeout()` (renderer/JS interop base disposal, 5-second timeout). Expected WebView shutdown exceptions are ignored; other exceptions are captured for rethrowing after pump shutdown.
+2. `DisposeAsyncCoreWithTimeout()` (renderer/JS interop base disposal, bounded by `RendererDisposeTimeout`). Expected WebView shutdown exceptions are ignored; other exceptions are captured for rethrowing after pump shutdown.
 3. Wait for both pump tasks with `Task.WhenAll`; `OperationCanceledException` is ignored, other exceptions are logged; `_cts` is disposed in `finally`.
 4. Rethrow the captured base-disposal exception, if any, after the pumps are stopped.
 
@@ -293,26 +293,27 @@ The legacy `PhotinoHttpHandler` branch preserves this contract for custom handle
 
 ### Application disposal
 
-`PhotinoBlazorApp` supports synchronous `Dispose()` and asynchronous `DisposeAsync()`. Both use a single-flight state machine (`NotDisposed` → `Disposing` → `Disposed`) protected by `_disposeLock` and publish one shared `_disposeTask`:
+`PhotinoBlazorApp` supports synchronous `Dispose()` and asynchronous `DisposeAsync()`. Application disposal is single-flight: the first caller publishes a `TaskCompletionSource` in `_disposeCompletion` under `_lifecycleLock` and every concurrent caller receives the same task.
 
 - The first caller starts disposal; concurrent callers receive the same task and wait for it. `DisposeAsync()` returns a `ValueTask` over the shared task. `Dispose()` waits synchronously for the shared task.
-- Calling `Dispose()` or synchronously waiting for `DisposeAsync()` from a `ConfigureBeforeDispose` callback is forbidden: disposal is already in progress and would deadlock.
-- `DisposeBlazor()` runs before-dispose callbacks in registration order, then `DisposeWindows()`, then marks the application disposed and clears `PhotinoBlazorAppState.BeforeDispose` and `PhotinoBlazorAppState.App` in nested `finally` blocks. `DisposeAsyncCore()` performs the same steps asynchronously and awaits `DisposeWindowsAsync()`.
-- After Blazor cleanup, `Dispose()` calls `_app.Dispose()` (synchronous `PhotinoApp` disposal) and `DisposeAsyncCore()` awaits `_app.DisposeAsync()`. `PhotinoApp` then disposes the root service provider (or its async equivalent), which disposes the shared `SocketsHttpHandler` and remaining root services.
-- If a before-dispose callback throws, subsequent callbacks are not invoked, but Blazor windows, window scopes, and the root service provider are still disposed. The first Blazor cleanup exception is captured and surfaced through the shared disposal task; `PhotinoBlazorAppState` is cleared in `finally`.
-- The `PhotinoAppBuilder.ConfigureBeforeDispose` hook is a safety net for disposal paths that enter `PhotinoApp` directly (for example failed-build cleanup): it invokes the Blazor state callback only when `PhotinoBlazorAppState.App` is still set, disposes Blazor windows, marks the app disposed, and clears the state. After `PhotinoBlazorApp.Dispose/DisposeAsync` has cleared the state, the hook performs no duplicate cleanup.
+- Calling `Dispose()` or synchronously waiting for `DisposeAsync()` from a `ConfigureBeforeDispose` callback is forbidden: disposal is already in progress and would deadlock. Disposing the underlying `PhotinoApp` from a Blazor before-dispose callback is forbidden for the same reason: the `PhotinoApp` before-dispose hook calls `PhotinoBlazorApp.DisposeBlazor()`, which waits for the Blazor cleanup that is currently running the callback.
+- Blazor cleanup (before-dispose callbacks, window disposal, and state reset) is also single-flight through `_blazorDisposeCompletion`. `DisposeBlazor()` runs before-dispose callbacks in registration order, awaits window disposal, and clears `PhotinoBlazorAppState.BeforeDispose` and `PhotinoBlazorAppState.App` in nested `finally` blocks; `DisposeBlazorAsync()` runs the same sequence asynchronously. A concurrent caller waits for the cleanup already in progress instead of invoking the callbacks again.
+- After Blazor cleanup, `Dispose()` calls `_app.Dispose()` (synchronous `PhotinoApp` disposal) and `DisposeAsyncCore()` awaits `_app.DisposeAsync()`. `PhotinoApp` applies the same shared-completion contract, so concurrent `Dispose()`, `DisposeAsync()`, and direct underlying disposal wait for one service-provider disposal and observe the same failure. The root service provider disposes the shared `SocketsHttpHandler` and remaining root services.
+- If a before-dispose callback throws, subsequent callbacks are not invoked, but Blazor windows, window scopes, and the root service provider are still disposed. The Blazor cleanup exception is published through the shared Blazor cleanup task and then through the shared application disposal task; `PhotinoBlazorAppState` is cleared in `finally`.
+- The `PhotinoAppBuilder.ConfigureBeforeDispose` hook is a safety net for disposal paths that enter `PhotinoApp` directly (for example failed-build cleanup): it calls `PhotinoBlazorApp.DisposeBlazor()` while `PhotinoBlazorAppState.App` is still set. The hook either owns the Blazor cleanup or waits for cleanup already in progress, so before-dispose callbacks run once even when `PhotinoApp` is disposed directly and concurrently with `PhotinoBlazorApp.Dispose()`/`DisposeAsync()`. After cleanup has cleared the state, the hook performs no work.
+- If `PhotinoBlazorAppBuilder.Build()` fails after the underlying `PhotinoApp` was created, its cleanup disposes that application and then clears the `PhotinoApplication.Current` registration through `app.Application.ResetCurrent()`, so a failed build leaves no process-wide native application behind.
 
 `PhotinoBlazorApp.Run()` and `CreateWindow()` reject calls after disposal (`ObjectDisposedException`). `Run()` is single-flight at the application facade through `_isRunning`; it verifies the main-thread requirement, starts the main Blazor content, and delegates the loop to `PhotinoApp.Run()`/`PhotinoApplication.Run()`.
 
 ### Window disposal
 
-`PhotinoBlazorWindow.DisposeAsyncCore()` is single-flight and returns the shared `_disposeTask`:
+`PhotinoBlazorWindow.DisposeAsyncCore()` is single-flight and returns the shared disposal task:
 
-1. Under `_disposeLock`, if disposal has not started, set `_disposed = 1` and publish a `TaskCompletionSource`; otherwise return the existing task.
+1. Under `_disposeLock`, if disposal has not started, publish a `TaskCompletionSource` in `_disposeCompletion` (from which `IsDisposed` is derived); otherwise return the existing task.
 2. Unsubscribe `NavigationStarting` and `NewWindowRequested`.
 3. Dispose the WebView manager through `InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync)`.
-4. In `finally`, dispose the window service scope (`_services.DisposeAsync()`), which disposes the scoped services and the window `HttpClient`/`PhotinoHttpHandler` without disposing the shared `SocketsHttpHandler`.
-5. Complete the shared task with success or the first exception.
+4. Always dispose the window service scope (`_services.DisposeAsync()`), even if renderer disposal fails. If both operations fail, preserve both exceptions in an `AggregateException`. Disposing the scope releases the scoped services and the window `HttpClient`/`PhotinoHttpHandler` without disposing the shared `SocketsHttpHandler`.
+5. Complete the shared task with success or the captured failure (the single exception, or the combined `AggregateException`).
 
 `InvokeWithoutSynchronizationContext` clears the ambient synchronization context only for the synchronous start of the WebView manager disposal and restores it in `finally`. The comment in the implementation explains why: when the closed handler triggers disposal on the dispatcher thread, the application run context is current; the framework disposal method constructs some awaits in its synchronous part, and those continuations would otherwise capture the run context and try to post to it after the native loop exits, producing an unhandled `InvalidOperationException`. The returned `ValueTask` is awaited by the caller outside this suppression so later disposal phases still observe normal async behavior.
 
@@ -346,12 +347,12 @@ Because window disposal is single-flight, a window closed by the user and concur
 
 ## Verified behavior and limits
 
-The branch implementing these contracts is covered by the unit test suite (over 100 unit tests per target framework on `net8.0`, `net9.0`, `net10.0`, and `net11.0`) and by the real renderer smoke sample ([`Samples/SmokeTests`](Samples/SmokeTests/README.md)) on Windows, macOS, and Linux. The smoke scenarios verify component initialization, `AsyncLocal` and `CultureInfo` preservation across `Task.Yield`, UI and background `InvokeAsync`, pending async operations during shutdown, `HttpClient` resource 200/404 behavior, no host-page fallback for code-initiated `HttpClient` requests, sync and async application disposal, disposal ordering, and second-`Run()` rejection with `ObjectDisposedException`.
+The branch implementing these contracts is covered by the unit test suite (over 150 unit tests per target framework on `net8.0`, `net9.0`, `net10.0`, and `net11.0`) and by the real renderer smoke sample ([`Samples/SmokeTests`](Samples/SmokeTests/README.md)) on Windows, macOS, and Linux. The smoke scenarios verify component initialization, `AsyncLocal` and `CultureInfo` preservation across `Task.Yield`, UI and background `InvokeAsync`, pending async operations during shutdown, `HttpClient` resource 200/404 behavior, no host-page fallback for code-initiated `HttpClient` requests, sync and async application disposal, disposal ordering, and second-`Run()` rejection with `ObjectDisposedException`.
 
 Known limits and non-guarantees:
 
 - The Blazor synchronization context's fallback when `IPhotinoUiDispatcher.TryInvoke` returns `false` executes directly on the calling thread. It preserves serialization and `ExecutionContext`, but does not guarantee UI-thread affinity after native dispatch is unavailable; it is intended for completing renderer work during shutdown, not as a contract for arbitrary UI code after the native loop stops.
-- A renderer disposal that exceeds the 5-second timeout is logged and disposal continues; a late renderer failure is logged asynchronously and does not change the already-completed disposal result.
+- A renderer disposal that exceeds `RendererDisposeTimeout` (5 seconds by default) is logged and disposal continues; a late renderer failure is logged asynchronously and does not change the already-completed disposal result.
 - `PhotinoBlazorWindow.IsDisposed` rejects requests started after disposal begins; it does not synchronize requests already running concurrently with disposal.
 - Dynamic root-component changes after startup are not supported; root components are fixed before `Show()`/`Run()`.
 - Custom `IPhotinoWebResourceHandler` implementations retain the legacy `PhotinoHttpHandler` behavior and are responsible for their own URI filtering, stream ownership, and per-request stream creation.

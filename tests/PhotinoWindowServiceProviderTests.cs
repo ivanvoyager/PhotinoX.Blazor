@@ -175,6 +175,160 @@ public sealed class PhotinoWindowServiceProviderTests
         Assert.AreSame(userClient, windowServices.GetRequiredService<HttpClient>());
     }
 
+    [TestMethod]
+    public async Task DisposeAsync_ReleasesNestedScopeThatWasNotDisposed()
+    {
+        var disposeCount = 0;
+        using var root = BuildRootServices(
+            services => services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref disposeCount))));
+        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        var nested = windowServices.CreateScope();
+        _ = nested.ServiceProvider.GetRequiredService<TrackedDisposable>();
+
+        await windowServices.DisposeAsync();
+
+        Assert.AreEqual(1, disposeCount);
+
+        await windowServices.DisposeAsync();
+        windowServices.Dispose();
+
+        Assert.AreEqual(1, disposeCount);
+    }
+
+    [TestMethod]
+    public async Task DisposeAsync_DisposedNestedScope_IsNotDisposedAgainByParent()
+    {
+        var disposeCount = 0;
+        using var root = BuildRootServices(
+            services => services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref disposeCount))));
+        using var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        var nested = (PhotinoWindowServiceProvider)windowServices.CreateScope();
+        _ = nested.ServiceProvider.GetRequiredService<TrackedDisposable>();
+
+        await nested.DisposeAsync();
+
+        Assert.AreEqual(1, disposeCount);
+
+        await windowServices.DisposeAsync();
+
+        Assert.AreEqual(1, disposeCount);
+    }
+
+    [TestMethod]
+    public async Task DisposeAsync_ContinuesReleasingRemainingScopesAfterFailure()
+    {
+        var remainingScopeDisposeCount = 0;
+        using var root = BuildRootServices(services =>
+        {
+            services.AddScoped<FailingAsyncDisposable>();
+            services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref remainingScopeDisposeCount)));
+        });
+        using var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        var failing = windowServices.CreateScope();
+        _ = failing.ServiceProvider.GetRequiredService<FailingAsyncDisposable>();
+
+        var remaining = windowServices.CreateScope();
+        _ = remaining.ServiceProvider.GetRequiredService<TrackedDisposable>();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => windowServices.DisposeAsync().AsTask());
+
+        Assert.AreEqual("Scope disposal failed.", exception.Message);
+        Assert.AreEqual(1, remainingScopeDisposeCount);
+    }
+
+    [TestMethod]
+    public async Task CreateScope_AfterDisposalStarted_ThrowsObjectDisposedException()
+    {
+        using var root = BuildRootServices();
+        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        await windowServices.DisposeAsync();
+
+        Assert.ThrowsExactly<ObjectDisposedException>(() => { _ = windowServices.CreateScope(); });
+    }
+
+    [TestMethod]
+    public void CreateScope_WhenDisposalStartsDuringCreation_ThrowsObjectDisposedException()
+    {
+        var scopeFactory = new DisposingScopeFactory();
+        var windowServices = new PhotinoWindowServiceProvider(
+            new ServiceProviderStub(scopeFactory),
+            new PhotinoWindowResourceHandler(),
+            new Uri("app://localhost/"));
+
+        scopeFactory.Parent = windowServices;
+
+        // The nested scope creation disposes the parent first, so registration fails and the new scope is
+        // released on the rollback path. Its disposal failure must not replace the ObjectDisposedException.
+        Assert.ThrowsExactly<ObjectDisposedException>(() => { _ = windowServices.CreateScope(); });
+
+        Assert.AreEqual(1, scopeFactory.FailingScopeDisposeCount);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => { _ = windowServices.CreateScope(); });
+    }
+
+    [TestMethod]
+    public async Task Dispose_DoesNotCompeteWithAsynchronousDisposalOfSameScope()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeCount = 0;
+        using var root = BuildRootServices(
+            services => services.AddScoped(_ => new BlockingAsyncDisposable(
+                gate.Task,
+                started,
+                () => Interlocked.Increment(ref disposeCount))));
+        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        var nested = windowServices.CreateScope();
+        _ = nested.ServiceProvider.GetRequiredService<BlockingAsyncDisposable>();
+
+        var asyncDispose = windowServices.DisposeAsync().AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        windowServices.Dispose();
+
+        Assert.IsFalse(asyncDispose.IsCompleted);
+        Assert.AreEqual(0, disposeCount);
+
+        gate.SetResult();
+        await asyncDispose.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.AreEqual(1, disposeCount);
+    }
+
+    [TestMethod]
+    public async Task DisposeAsync_WaitsForAlreadyDisposingChild()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeCount = 0;
+        using var root = BuildRootServices(
+            services => services.AddScoped(_ => new BlockingAsyncDisposable(
+                gate.Task,
+                started,
+                () => Interlocked.Increment(ref disposeCount))));
+        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+
+        var nested = (PhotinoWindowServiceProvider)windowServices.CreateScope();
+        _ = nested.ServiceProvider.GetRequiredService<BlockingAsyncDisposable>();
+
+        var childDispose = nested.DisposeAsync().AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var parentDispose = windowServices.DisposeAsync().AsTask();
+
+        Assert.IsFalse(parentDispose.IsCompleted);
+        Assert.IsFalse(childDispose.IsCompleted);
+
+        gate.SetResult();
+        await Task.WhenAll(childDispose, parentDispose).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.AreEqual(1, disposeCount);
+    }
+
     private static ServiceProvider BuildRootServices(Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
@@ -197,5 +351,61 @@ public sealed class PhotinoWindowServiceProviderTests
     private sealed class TrackedDisposable(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();
+    }
+
+    private sealed class FailingAsyncDisposable : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => throw new InvalidOperationException("Scope disposal failed.");
+    }
+
+    private sealed class BlockingAsyncDisposable(Task gate, TaskCompletionSource started, Action onDispose) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            started.TrySetResult();
+            await gate.ConfigureAwait(false);
+            onDispose();
+        }
+    }
+
+    private sealed class ServiceProviderStub(IServiceScopeFactory scopeFactory) : IServiceProvider
+    {
+        public object? GetService(Type serviceType) =>
+            serviceType == typeof(IServiceScopeFactory) ? scopeFactory : null;
+    }
+
+    private sealed class DisposingScopeFactory : IServiceScopeFactory
+    {
+        private int _created;
+
+        public PhotinoWindowServiceProvider? Parent { get; set; }
+
+        public int FailingScopeDisposeCount { get; private set; }
+
+        public IServiceScope CreateScope()
+        {
+            if (Interlocked.Increment(ref _created) == 1)
+                return new DisposingScope(this, failOnDispose: false);
+
+            // Dispose the parent while the nested scope is still being constructed.
+            Parent!.Dispose();
+            return new DisposingScope(this, failOnDispose: true);
+        }
+
+        private sealed class DisposingScope(DisposingScopeFactory owner, bool failOnDispose) : IServiceScope, IServiceProvider
+        {
+            public IServiceProvider ServiceProvider => this;
+
+            public object? GetService(Type serviceType) => null;
+
+            public void Dispose()
+            {
+                if (!failOnDispose)
+                    return;
+
+                owner.FailingScopeDisposeCount++;
+                throw new InvalidOperationException("Nested scope disposal failed.");
+            }
+        }
     }
 }

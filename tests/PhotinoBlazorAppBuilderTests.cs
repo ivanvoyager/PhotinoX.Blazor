@@ -20,6 +20,7 @@ public sealed class PhotinoBlazorAppBuilderTests
 
         Assert.AreEqual(new Uri("app://localhost/"), options.AppBaseUri);
         Assert.AreEqual("index.html", options.HostPage);
+        Assert.AreEqual(TimeSpan.FromSeconds(5), options.RendererDisposeTimeout);
     }
 
     [TestMethod]
@@ -27,6 +28,7 @@ public sealed class PhotinoBlazorAppBuilderTests
     {
         var expectedBaseUri = new Uri("custom://host/");
         const string expectedHostPage = "main.html";
+        var expectedRendererDisposeTimeout = TimeSpan.FromSeconds(2);
 
         var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
 
@@ -34,6 +36,7 @@ public sealed class PhotinoBlazorAppBuilderTests
         {
             options.AppBaseUri = expectedBaseUri;
             options.HostPage = expectedHostPage;
+            options.RendererDisposeTimeout = expectedRendererDisposeTimeout;
         });
 
         using var services = builder.Services.BuildServiceProvider();
@@ -41,6 +44,49 @@ public sealed class PhotinoBlazorAppBuilderTests
 
         Assert.AreEqual(expectedBaseUri, options.AppBaseUri);
         Assert.AreEqual(expectedHostPage, options.HostPage);
+        Assert.AreEqual(expectedRendererDisposeTimeout, options.RendererDisposeTimeout);
+    }
+
+    [TestMethod]
+    public void ConfigureBlazor_AcceptsInfiniteRendererDisposeTimeout()
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.ConfigureBlazor(options => options.RendererDisposeTimeout = Timeout.InfiniteTimeSpan);
+
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.AreEqual(
+            Timeout.InfiniteTimeSpan,
+            services.GetRequiredService<IOptions<PhotinoBlazorOptions>>().Value.RendererDisposeTimeout);
+    }
+
+    [TestMethod]
+    public void ConfigureBlazor_BindsInfiniteRendererDisposeTimeoutFromConfiguration()
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+        builder.Configuration["PhotinoX:Blazor:RendererDisposeTimeout"] = "-00:00:00.0010000";
+
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.AreEqual(
+            Timeout.InfiniteTimeSpan,
+            services.GetRequiredService<IOptions<PhotinoBlazorOptions>>().Value.RendererDisposeTimeout);
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(-1)]
+    public void ConfigureBlazor_ThrowsWhenRendererDisposeTimeoutIsNotPositive(int seconds)
+    {
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+
+        builder.ConfigureBlazor(options => options.RendererDisposeTimeout = TimeSpan.FromSeconds(seconds));
+
+        using var services = builder.Services.BuildServiceProvider();
+
+        Assert.ThrowsExactly<OptionsValidationException>(() =>
+            _ = services.GetRequiredService<IOptions<PhotinoBlazorOptions>>().Value);
     }
 
     [TestMethod]
@@ -208,23 +254,33 @@ public sealed class PhotinoBlazorAppBuilderTests
     public void Build_DoesNotInvokeBeforeDisposeCallbacksWhenInitializationFails()
     {
         var callbackInvoked = false;
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+        builder.RootComponents.Add<TestComponent>("#app");
+        builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Initialization failed."));
+        builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
 
-        try
-        {
-            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
-            builder.RootComponents.Add<TestComponent>("#app");
-            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Initialization failed."));
-            builder.ConfigureBeforeDispose(_ => callbackInvoked = true);
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
 
-            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+        Assert.AreEqual("Initialization failed.", exception.Message);
+        Assert.IsFalse(callbackInvoked);
+    }
 
-            Assert.AreEqual("Initialization failed.", exception.Message);
-            Assert.IsFalse(callbackInvoked);
-        }
-        finally
-        {
-            BlazorAppTestHost.ResetCurrent();
-        }
+    [TestMethod]
+    public async Task Build_Failure_AllowsSubsequentBuild()
+    {
+        var failingBuilder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+        failingBuilder.RootComponents.Add<TestComponent>("#app");
+        failingBuilder.ConfigureMainWindow(_ => throw new InvalidOperationException("Initialization failed."));
+
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => failingBuilder.Build());
+        Assert.AreEqual("Initialization failed.", exception.Message);
+
+        var second = BlazorAppTestHost.Create(builder => builder.RootComponents.Add<TestComponent>("#app"));
+        await second.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Disposing the second application releases the process-wide registration through its instance,
+        // so a third application can be built.
+        await using var third = BlazorAppTestHost.Create(builder => builder.RootComponents.Add<TestComponent>("#app"));
     }
 
     [TestMethod]
@@ -245,20 +301,13 @@ public sealed class PhotinoBlazorAppBuilderTests
     [TestMethod]
     public void Build_ConfigureMainWindowFailure_PropagatesException()
     {
-        try
-        {
-            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
-            builder.RootComponents.Add<TestComponent>("#app");
-            builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Configure failed."));
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+        builder.RootComponents.Add<TestComponent>("#app");
+        builder.ConfigureMainWindow(_ => throw new InvalidOperationException("Configure failed."));
 
-            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
 
-            Assert.AreEqual("Configure failed.", exception.Message);
-        }
-        finally
-        {
-            BlazorAppTestHost.ResetCurrent();
-        }
+        Assert.AreEqual("Configure failed.", exception.Message);
     }
 
     [TestMethod]
@@ -342,27 +391,19 @@ public sealed class PhotinoBlazorAppBuilderTests
     public void Build_WindowCreationFailureDisposesWindowServices()
     {
         var disposed = false;
-
-        try
+        var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
+        builder.RootComponents.Add<TestComponent>("#app");
+        builder.Services.AddScoped(_ => new TrackedWindowService(() => disposed = true));
+        builder.Services.AddScoped<IFileProvider>(sp =>
         {
-            var builder = PhotinoBlazorApp.CreateBuilder(useDefaults: false);
-            builder.RootComponents.Add<TestComponent>("#app");
-            builder.Services.AddScoped(_ => new TrackedWindowService(() => disposed = true));
-            builder.Services.AddScoped<IFileProvider>(sp =>
-            {
-                _ = sp.GetRequiredService<TrackedWindowService>();
-                throw new InvalidOperationException("File provider failed.");
-            });
+            _ = sp.GetRequiredService<TrackedWindowService>();
+            throw new InvalidOperationException("File provider failed.");
+        });
 
-            var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
+        var exception = Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build());
 
-            Assert.AreEqual("File provider failed.", exception.Message);
-            Assert.IsTrue(disposed);
-        }
-        finally
-        {
-            BlazorAppTestHost.ResetCurrent();
-        }
+        Assert.AreEqual("File provider failed.", exception.Message);
+        Assert.IsTrue(disposed);
     }
 
     private sealed class TrackedWindowService(Action onDispose) : IDisposable

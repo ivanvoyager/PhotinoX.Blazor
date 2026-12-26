@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Logging;
 using Photino.NET;
 
 namespace Photino.Blazor;
@@ -10,6 +11,7 @@ namespace Photino.Blazor;
 public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 {
     private readonly PhotinoWindowServiceProvider _services;
+    private readonly ILogger _logger;
     private readonly HashSet<string> _externalUriSchemes;
 #if NET9_0_OR_GREATER
     private readonly Lock _disposeLock = new();
@@ -18,8 +20,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 #endif
     private bool _isStarted;
     private bool _areRootComponentsAttached;
-    private Task? _disposeTask;
-    private int _disposed;
+    private TaskCompletionSource? _disposeCompletion;
 
     // The navigation to the startup URI bypasses UrlLoading exactly once.
     private Uri? _startupUri;
@@ -29,18 +30,21 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         PhotinoWebViewManager webViewManager,
         RootComponentsCollection rootComponents,
         PhotinoWindowServiceProvider services,
-        PhotinoBlazorOptions options)
+        PhotinoBlazorOptions options,
+        ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(webViewManager);
         ArgumentNullException.ThrowIfNull(rootComponents);
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(logger);
 
         Window = window;
         WebViewManager = webViewManager;
         RootComponents = rootComponents;
         _services = services;
+        _logger = logger;
         _externalUriSchemes = new HashSet<string>(options.ExternalUriSchemes, StringComparer.OrdinalIgnoreCase);
 
         Window.NavigationStarting += OnNavigationStarting;
@@ -69,7 +73,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     /// This check rejects requests started after disposal; it does not synchronize requests that are
     /// already running concurrently with disposal.
     /// </remarks>
-    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    internal bool IsDisposed => Volatile.Read(ref _disposeCompletion) is not null;
 
     /// <summary>
     /// Gets the window-scoped service provider.
@@ -113,7 +117,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
             default:
                 e.Cancel = true;
-                Window.Log($"Unsupported URL loading strategy: {args.UrlLoadingStrategy}.");
+                _logger.LogWarning("Unsupported URL loading strategy: {UrlLoadingStrategy}.", args.UrlLoadingStrategy);
                 break;
         }
     }
@@ -123,7 +127,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         // Application URLs use a scheme that only this WebView can resolve, so the operating system cannot open them.
         if (e.Uri.IsApplicationUri(WebViewManager.AppOriginUri))
         {
-            Window.Log($"Ignored new window request for application URL: {e.Uri}.");
+            _logger.LogDebug("Ignored new window request for application URL: {Uri}.", e.Uri);
             return;
         }
 
@@ -147,13 +151,13 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         // for custom schemes), so only explicitly allowed schemes may leave the WebView.
         if (!uri.IsAllowedExternalUri(_externalUriSchemes))
         {
-            Window.Log($"Refused to open URL externally because its scheme is not allowed: {uri}.");
+            _logger.LogWarning("Refused to open URL externally because its scheme is not allowed: {Uri}.", uri);
             return false;
         }
 
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri)
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri)
             {
                 UseShellExecute = true
             });
@@ -162,7 +166,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         }
         catch (Exception ex)
         {
-            Window.Log($"Failed to open URL externally: {uri}. {ex}");
+            _logger.LogWarning(ex, "Failed to open URL externally: {Uri}.", uri);
             return false;
         }
     }
@@ -286,12 +290,10 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
         lock (_disposeLock)
         {
-            if (_disposeTask is not null)
-                return _disposeTask;
+            if (_disposeCompletion is not null)
+                return _disposeCompletion.Task;
 
-            Interlocked.Exchange(ref _disposed, 1);
-            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _disposeTask = completion.Task;
+            completion = _disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         _ = DisposeCoreAsync(completion);
@@ -300,30 +302,45 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
 
     private async Task DisposeCoreAsync(TaskCompletionSource completion)
     {
+        Exception? failure = null;
+
         try
         {
             Window.NavigationStarting -= OnNavigationStarting;
             Window.NewWindowRequested -= OnNewWindowRequested;
 
-            try
-            {
-                // The closed handler runs on the dispatcher thread while the application run
-                // context is current. Clearing it for the synchronous start of the framework
-                // disposal keeps its internal awaits from capturing a context that is invalidated
-                // when the native loop exits.
-                await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
-            }
-            finally
-            {
-                await _services.DisposeAsync().ConfigureAwait(false);
-            }
-
-            completion.SetResult();
+            // The closed handler runs on the dispatcher thread while the application run
+            // context is current. Clearing it for the synchronous start of the framework
+            // disposal keeps its internal awaits from capturing a context that is invalidated
+            // when the native loop exits.
+            await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            completion.SetException(ex);
+            failure = ex;
         }
+
+        try
+        {
+            await _services.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Keep the failure that happened first; the service scope is released either way.
+            failure = failure is null
+                ? ex
+                : new AggregateException($"Disposing the {typeof(PhotinoBlazorWindow).Name} failed.", failure, ex);
+        }
+
+        if (failure is null)
+        {
+            completion.SetResult();
+            return;
+        }
+
+        // Logged once here; the application only observes the disposal task.
+        _logger.LogError(failure, "Error disposing the Photino Blazor window.");
+        completion.SetException(failure);
     }
 
     private async Task AttachRootComponentsAsync()

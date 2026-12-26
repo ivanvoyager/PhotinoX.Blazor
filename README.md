@@ -234,14 +234,16 @@ builder.ConfigureBlazor(options =>
 {
     options.AppBaseUri = new Uri("app://localhost/");
     options.HostPage = "index.html";
+    options.RendererDisposeTimeout = TimeSpan.FromSeconds(5);
 });
 ```
 
 The default values are:
 
 ```text
-AppBaseUri = app://localhost/
-HostPage   = index.html
+AppBaseUri            = app://localhost/
+HostPage              = index.html
+RendererDisposeTimeout = 00:00:05
 ```
 
 With defaults enabled, options can also be configured through the `PhotinoX:Blazor` configuration section:
@@ -251,13 +253,14 @@ With defaults enabled, options can also be configured through the `PhotinoX:Blaz
   "PhotinoX": {
     "Blazor": {
       "AppBaseUri": "app://localhost/",
-      "HostPage": "index.html"
+      "HostPage": "index.html",
+      "RendererDisposeTimeout": "00:00:05"
     }
   }
 }
 ```
 
-`AppBaseUri` must be an absolute URI with a custom scheme (not `http`, `https` or `file`), must end with `/`, and must not contain a query or fragment. `HostPage` must not be empty.
+`AppBaseUri` must be an absolute URI with a custom scheme (not `http`, `https` or `file`), must end with `/`, and must not contain a query or fragment. `HostPage` must not be empty. `RendererDisposeTimeout` bounds how long window disposal waits for the Blazor renderer before it continues with a warning; it must be positive or `Timeout.InfiniteTimeSpan`, which waits without a time limit. In configuration write it as a `hh:mm:ss` string; for no time limit use `"-00:00:00.0010000"`, the constant (`c`) format of `Timeout.InfiniteTimeSpan` (a bare JSON number is treated as days, not milliseconds, so keep it a string).
 
 ## Static web resources
 
@@ -398,6 +401,12 @@ builder.ConfigureBeforeDispose(app =>
 Callbacks execute in registration order while the Blazor windows and root service provider are still available.
 
 If a callback throws, subsequent callbacks are not invoked. Blazor windows and the root service provider are still disposed.
+
+Application disposal is single-flight: concurrent `Dispose()` and `DisposeAsync()` calls wait for the disposal already in progress and observe the same failure. Before-dispose callbacks run once even when the underlying `PhotinoApp` is disposed directly at the same time as `PhotinoBlazorApp.Dispose()` or `DisposeAsync()`.
+
+Callbacks must not call `Dispose()` or synchronously wait for `DisposeAsync()` on the same application: disposal is already in progress, and waiting for it from a callback would deadlock.
+
+Callbacks must not dispose the underlying `PhotinoApp` either: `PhotinoApp` disposal waits for the Blazor cleanup that is running the callback, so the callback would deadlock.
 
 ## Application and window model
 
@@ -576,7 +585,7 @@ Secondary windows should be created and shown on the application UI thread. Use 
 | URL loading | No URL loading policy or external scheme allowlist | `UrlLoading` (`OpenInWebView`/`OpenExternally`/`CancelLoad`) and `ExternalUriSchemes` allowlist (default `http`, `https`, `mailto`) |
 | Lifetime and disposal | No application disposal API; `Run()` ends with `WaitForClose()` | `Run()` returns an exit code; idempotent synchronous/asynchronous disposal, concurrent disposal safety, and `ConfigureBeforeDispose` callbacks |
 | Threading and shutdown | Reflection-based window synchronization context and blocking message pump | Per-window dispatcher/synchronization context without reflection, `ExecutionContext`/`AsyncLocal` flow, `JSDisconnectedException` on stopped transport, and timed renderer disposal |
-| Targets and verification | `net8.0;net9.0`; no test suite | `net8.0;net9.0;net10.0;net11.0`; over 100 unit tests per target framework and a runnable WebView smoke sample (`Samples/SmokeTests`) |
+| Targets and verification | `net8.0;net9.0`; no test suite | `net8.0;net9.0;net10.0;net11.0`; over 150 unit tests per target framework and a runnable WebView smoke sample (`Samples/SmokeTests`) |
 
 
 ## Core (ecosystem)

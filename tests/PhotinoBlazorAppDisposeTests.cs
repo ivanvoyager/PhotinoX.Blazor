@@ -8,7 +8,6 @@ namespace PhotinoX.Blazor.Tests;
 [DoNotParallelize]
 public sealed class PhotinoBlazorAppDisposeTests
 {
-
     [TestMethod]
     public async Task DisposeAsync_AwaitsWindowDisposalWithoutBlockingBeforeDisposeCallback()
     {
@@ -349,6 +348,227 @@ public sealed class PhotinoBlazorAppDisposeTests
         {
             await host.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    [TestMethod]
+    public async Task Run_ConcurrentWithDisposeAsync_DoesNotStartAfterDisposalBegins()
+    {
+        var enteredBeforeDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureBeforeDispose(_ =>
+            {
+                enteredBeforeDispose.TrySetResult();
+                release.Task.GetAwaiter().GetResult();
+            });
+        });
+
+        Task? disposeTask = null;
+
+        try
+        {
+            disposeTask = Task.Run(() => host.App.DisposeAsync().AsTask());
+            await enteredBeforeDispose.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Disposal has begun and is blocked in the callback: starting the message loop must be rejected
+            // instead of racing with the transition to the disposing state.
+            var exception = Assert.ThrowsExactly<ObjectDisposedException>(() => host.App.Run());
+            Assert.AreEqual(typeof(PhotinoBlazorApp).FullName, exception.ObjectName);
+            Assert.IsFalse(host.App.IsRunning);
+        }
+        finally
+        {
+            release.TrySetResult();
+
+            if (disposeTask is not null)
+            {
+                try
+                {
+                    await disposeTask.ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    [TestMethod]
+    public async Task Dispose_WhileRunning_ThrowsWithoutChangingState()
+    {
+        await using var host = BlazorAppTestHost.Create(builder => builder.RootComponents.Add<TestComponent>("#app"));
+
+        host.App.TryBeginRun();
+
+        try
+        {
+            var syncException = Assert.ThrowsExactly<InvalidOperationException>(() => host.App.Dispose());
+            Assert.AreEqual("The PhotinoBlazorApp cannot be disposed while it is running.", syncException.Message);
+
+            var asyncException = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => host.App.DisposeAsync().AsTask());
+            Assert.AreEqual("The PhotinoBlazorApp cannot be disposed while it is running.", asyncException.Message);
+        }
+        finally
+        {
+            host.App.EndRun();
+        }
+
+        // The rejected disposal must not poison the application: disposal still succeeds after the run loop exits.
+        await host.App.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public async Task BeforeDispose_ConcurrentUnderlyingAppDisposal_InvokedOnce()
+    {
+        var enteredBeforeDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeDisposeCount = 0;
+
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.ConfigureBeforeDispose(_ =>
+            {
+                Interlocked.Increment(ref beforeDisposeCount);
+                enteredBeforeDispose.TrySetResult();
+                release.Task.GetAwaiter().GetResult();
+            });
+        });
+
+        Task? asyncDisposeTask = null;
+        Task? underlyingDisposeTask = null;
+
+        try
+        {
+            asyncDisposeTask = Task.Run(() => host.App.DisposeAsync().AsTask());
+            await enteredBeforeDispose.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Disposing the underlying PhotinoApp directly runs its before-dispose hook. The hook must wait for
+            // the Blazor cleanup already in progress instead of invoking the Blazor callbacks a second time.
+            var underlyingApp = host.App.UnderlyingApp;
+            underlyingDisposeTask = Task.Run(underlyingApp.Dispose);
+            await Task.Delay(100);
+
+            Assert.AreEqual(1, beforeDisposeCount);
+            Assert.IsFalse(underlyingDisposeTask.IsCompleted);
+
+            release.SetResult();
+            await Task.WhenAll(asyncDisposeTask, underlyingDisposeTask).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, beforeDisposeCount);
+        }
+        finally
+        {
+            release.TrySetResult();
+
+            if (asyncDisposeTask is not null)
+            {
+                try
+                {
+                    await asyncDisposeTask.ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+
+            if (underlyingDisposeTask is not null)
+            {
+                try
+                {
+                    await underlyingDisposeTask.ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    [TestMethod]
+    public async Task Dispose_WhenBlazorAndUnderlyingAppFail_ReportsBothFailures()
+    {
+        var blazorFailure = new InvalidOperationException("Blazor cleanup failed.");
+        var appFailure = new InvalidOperationException("Application service disposal failed.");
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddSingleton(_ => new FailingDisposable(appFailure));
+            builder.ConfigureBeforeDispose(_ => throw blazorFailure);
+        });
+
+        try
+        {
+            _ = host.App.Services.GetRequiredService<FailingDisposable>();
+
+            var exception = Assert.ThrowsExactly<AggregateException>(() => host.App.Dispose());
+
+            Assert.AreEqual(2, exception.InnerExceptions.Count);
+            Assert.AreSame(blazorFailure, exception.InnerExceptions[0]);
+            Assert.AreSame(appFailure, exception.InnerExceptions[1]);
+        }
+        finally
+        {
+            await DisposeHostAfterFailureAsync(host).ConfigureAwait(false);
+        }
+    }
+
+    [TestMethod]
+    public async Task DisposeAsync_WhenBlazorAndUnderlyingAppFail_ReportsBothFailures()
+    {
+        var blazorFailure = new InvalidOperationException("Blazor cleanup failed.");
+        var appFailure = new InvalidOperationException("Application service disposal failed.");
+        var host = BlazorAppTestHost.Create(builder =>
+        {
+            builder.RootComponents.Add<TestComponent>("#app");
+            builder.Services.AddSingleton(_ => new FailingAsyncDisposable(appFailure));
+            builder.ConfigureBeforeDispose(_ => throw blazorFailure);
+        });
+
+        try
+        {
+            _ = host.App.Services.GetRequiredService<FailingAsyncDisposable>();
+
+            var exception = await Assert.ThrowsAsync<AggregateException>(
+                () => host.App.DisposeAsync().AsTask());
+
+            Assert.AreEqual(2, exception.InnerExceptions.Count);
+            Assert.AreSame(blazorFailure, exception.InnerExceptions[0]);
+            Assert.AreSame(appFailure, exception.InnerExceptions[1]);
+        }
+        finally
+        {
+            await DisposeHostAfterFailureAsync(host).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task DisposeHostAfterFailureAsync(BlazorAppTestHost host)
+    {
+        try
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private sealed class FailingDisposable(Exception failure) : IDisposable
+    {
+        public void Dispose() => throw failure;
+    }
+
+    private sealed class FailingAsyncDisposable(Exception failure) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => ValueTask.FromException(failure);
     }
 
     private static BlazorAppTestHost CreateHostWithBlockingWindowService(Task gate, TaskCompletionSource started, Action onDispose)

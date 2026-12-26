@@ -28,6 +28,8 @@ internal static class ServiceCollectionExtensions
             .Validate(options => options.AppBaseUri is not { IsAbsoluteUri: true } || options.AppBaseUri.IsBaseUri(),
                 $"{nameof(PhotinoBlazorOptions.AppBaseUri)} must end with '/' and must not contain a query or fragment.")
             .Validate(options => !string.IsNullOrWhiteSpace(options.HostPage), $"{nameof(PhotinoBlazorOptions.HostPage)} must not be empty.")
+            .Validate(options => options.RendererDisposeTimeout == Timeout.InfiniteTimeSpan || options.RendererDisposeTimeout > TimeSpan.Zero,
+                $"{nameof(PhotinoBlazorOptions.RendererDisposeTimeout)} must be positive or Timeout.InfiniteTimeSpan.")
             .ValidateOnStart();
 
         services

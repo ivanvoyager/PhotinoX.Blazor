@@ -1,0 +1,21 @@
+@inject ScopedTracker Scoped
+@inject SingletonTracker Singleton
+@implements IAsyncDisposable
+
+<h1>PhotinoX.Blazor failing-component smoke</h1>
+
+@code {
+    protected override Task OnInitializedAsync()
+    {
+        Program.Log("Failing component initialized");
+        Program.ReadyForClose.TrySetResult();
+        return Task.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Program.Log("Failing component DisposeAsync invoked");
+        Program.NotifyFailingComponentDispose();
+        throw new InvalidOperationException("smoke component dispose failure");
+    }
+}

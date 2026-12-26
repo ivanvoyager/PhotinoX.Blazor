@@ -62,7 +62,7 @@ run_scenario() {
     local unexpectedCount
     passCount=$(printf '%s\n' "$output" | grep -cE '\] PASS ' || true)
     failCount=$(printf '%s\n' "$output" | grep -cE '\] FAIL ' || true)
-    unexpectedCount=$(printf '%s\n' "$output" | grep -cE 'UNHANDLED|UNOBSERVED TASK|TIMEOUT' || true)
+    unexpectedCount=$(printf '%s\n' "$output" | grep -cE '\] (UNHANDLED:|UNOBSERVED TASK:|TIMEOUT )' || true)
 
     if [ "$exitCode" -eq 0 ] && [ "$failCount" -eq 0 ] && [ "$passCount" -gt 0 ] && [ "$unexpectedCount" -eq 0 ]; then
         echo "[PASS] scenario $name: exit=$exitCode, PASS=$passCount, FAIL=$failCount, unexpected=$unexpectedCount"
@@ -74,6 +74,7 @@ run_scenario() {
 
 run_scenario "basic" "--scenario=basic"
 run_scenario "async-dispose" "--scenario=async-dispose" "--dispose=async"
+run_scenario "failing-component" "--scenario=failing-component"
 
 if [ "$failed" -ne 0 ]; then
     echo "Smoke result: FAIL"
