@@ -5,8 +5,6 @@ using Microsoft.Extensions.Options;
 using Photino.Blazor;
 using Photino.NET;
 
-using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
-
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
@@ -70,8 +68,8 @@ public sealed class PhotinoBlazorWindowDisposeTests
 
             Window = new PhotinoWindow();
             var options = Options.Create(new PhotinoBlazorOptions());
-            var resourceHandler = new PhotinoWindowResourceHandler();
-            var windowServices = new PhotinoWindowServiceProvider(_rootServices, resourceHandler, options.Value.AppBaseUri);
+            var windowBinding = new PhotinoBlazorWindowBinding(options.Value.AppBaseUri);
+            var windowServices = new PhotinoBlazorWindowServiceProvider(_rootServices, windowBinding);
             _ = windowServices.GetRequiredService<BlockingAsyncDisposable>();
 
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
@@ -87,7 +85,7 @@ public sealed class PhotinoBlazorWindowDisposeTests
                 logger);
 
             BlazorWindow = new PhotinoBlazorWindow(Window, webViewManager, new RootComponentsCollection(), windowServices, options.Value, logger);
-            resourceHandler.Handler = BlazorWindow;
+            windowBinding.Bind(BlazorWindow);
         }
 
         public PhotinoWindow Window { get; }

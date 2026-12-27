@@ -8,10 +8,10 @@ namespace Photino.Blazor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Requests using a Photino Blazor window's built-in resource handler are resolved against the window's
-/// application origin: missing resources return 404, methods other than GET and HEAD return 405 with an
-/// <c>Allow</c> header, HEAD returns metadata without a body, and external HTTP(S) requests are sent to the
-/// inner handler. Custom <see cref="IPhotinoWebResourceHandler"/> implementations keep their legacy behavior.
+/// Requests are resolved against the window's application origin: missing resources return 404, methods
+/// other than GET and HEAD return 405 with an <c>Allow</c> header, HEAD returns metadata without a body,
+/// and external HTTP(S) requests are sent to the inner handler. Until the owning window is attached,
+/// HTTP(S) requests are sent to the inner handler and other schemes return 404.
 /// </para>
 /// <para>
 /// The handler owns its <see cref="DelegatingHandler.InnerHandler"/>: disposing an <see cref="HttpClient"/>
@@ -19,29 +19,20 @@ namespace Photino.Blazor;
 /// non-owning wrapper when the inner handler is shared.
 /// </para>
 /// </remarks>
-public sealed class PhotinoHttpHandler : DelegatingHandler
+internal sealed class PhotinoHttpHandler : DelegatingHandler
 {
-    private readonly IPhotinoWebResourceHandler _resourceHandler;
+    private readonly PhotinoBlazorWindowBinding _windowBinding;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PhotinoHttpHandler"/> class.
     /// </summary>
-    /// <param name="resourceHandler">The Photino web resource handler.</param>
-    public PhotinoHttpHandler(IPhotinoWebResourceHandler resourceHandler)
-        : this(resourceHandler, null)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="PhotinoHttpHandler"/> class.
-    /// </summary>
-    /// <param name="resourceHandler">The Photino web resource handler.</param>
+    /// <param name="windowBinding">The window binding shared by the window's service scopes.</param>
     /// <param name="innerHandler">The inner HTTP handler used for requests not handled by Photino.</param>
-    public PhotinoHttpHandler(IPhotinoWebResourceHandler resourceHandler, HttpMessageHandler? innerHandler)
+    internal PhotinoHttpHandler(PhotinoBlazorWindowBinding windowBinding, HttpMessageHandler? innerHandler)
     {
-        ArgumentNullException.ThrowIfNull(resourceHandler);
+        ArgumentNullException.ThrowIfNull(windowBinding);
 
-        _resourceHandler = resourceHandler;
+        _windowBinding = windowBinding;
 
         // The last inner handler in the pipeline must be a real HTTP handler.
         // Use HttpClientHandler for requests that are not handled by Photino.
@@ -57,33 +48,17 @@ public sealed class PhotinoHttpHandler : DelegatingHandler
         if (request.RequestUri is not { IsAbsoluteUri: true })
             return base.SendAsync(request, cancellationToken);
 
-        var windowHandler = _resourceHandler switch
+        if (_windowBinding.Window is not { } windowHandler)
         {
-            PhotinoWindowResourceHandler { Handler: { } window } => window,
-            PhotinoBlazorWindow window => window,
-            _ => null
-        };
+            // Without an attached window there is no application origin to own the request. Only HTTP(S)
+            // requests belong to the network handler; other schemes cannot be served by HttpClientHandler.
+            if (request.RequestUri.Scheme == Uri.UriSchemeHttp || request.RequestUri.Scheme == Uri.UriSchemeHttps)
+                return base.SendAsync(request, cancellationToken);
 
-        if (windowHandler is not null)
-            return SendWindowResourceRequestAsync(request, windowHandler, cancellationToken);
-
-        var content = _resourceHandler.HandleWebRequest(
-            request.RequestUri.AbsoluteUri,
-            out var contentType);
-
-        if (content is not null)
-        {
-            var response = new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                RequestMessage = request,
-                Content = new StreamContent(content)
-            };
-
-            SetContentType(response, contentType);
-            return Task.FromResult(response);
+            return Task.FromResult(CreateErrorResponse(request, HttpStatusCode.NotFound));
         }
 
-        return base.SendAsync(request, cancellationToken);
+        return SendWindowResourceRequestAsync(request, windowHandler, cancellationToken);
     }
 
     /// <summary>

@@ -33,12 +33,12 @@ public sealed class PhotinoBlazorAutofacTests
 
             var windowServices = host.App.MainBlazorWindow.WindowServices;
             var client = windowServices.GetRequiredService<HttpClient>();
-            var resourceHandler = windowServices.GetRequiredService<IPhotinoWebResourceHandler>();
+            var windowBinding = windowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding;
             var consumer = windowServices.GetRequiredService<WindowConsumer>();
 
             Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
             Assert.AreSame(client, consumer.HttpClient);
-            Assert.AreSame(resourceHandler, consumer.ResourceHandler);
+            Assert.AreSame(windowBinding, consumer.WindowBinding);
 
             await host.DisposeAsync();
             disposed = true;
@@ -70,8 +70,8 @@ public sealed class PhotinoBlazorAutofacTests
 
             var firstClient = firstWindowServices.GetRequiredService<HttpClient>();
             var secondClient = secondWindowServices.GetRequiredService<HttpClient>();
-            var firstResourceHandler = firstWindowServices.GetRequiredService<IPhotinoWebResourceHandler>();
-            var secondResourceHandler = secondWindowServices.GetRequiredService<IPhotinoWebResourceHandler>();
+            var firstWindowBinding = firstWindowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding;
+            var secondWindowBinding = secondWindowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding;
             var firstConsumer = firstWindowServices.GetRequiredService<WindowConsumer>();
             var secondConsumer = secondWindowServices.GetRequiredService<WindowConsumer>();
 
@@ -79,9 +79,9 @@ public sealed class PhotinoBlazorAutofacTests
             Assert.AreNotSame(firstClient, secondClient);
             Assert.AreSame(firstClient, firstConsumer.HttpClient);
             Assert.AreSame(secondClient, secondConsumer.HttpClient);
-            Assert.AreSame(firstResourceHandler, firstConsumer.ResourceHandler);
-            Assert.AreSame(secondResourceHandler, secondConsumer.ResourceHandler);
-            Assert.AreNotSame(firstResourceHandler, secondResourceHandler);
+            Assert.AreSame(firstWindowBinding, firstConsumer.WindowBinding);
+            Assert.AreSame(secondWindowBinding, secondConsumer.WindowBinding);
+            Assert.AreNotSame(firstWindowBinding, secondWindowBinding);
 
             await using (var nestedScope = ((IServiceProvider)firstWindowServices).CreateAsyncScope())
             {
@@ -89,7 +89,7 @@ public sealed class PhotinoBlazorAutofacTests
 
                 Assert.AreNotSame(firstClient, nestedClient);
                 Assert.AreEqual(firstClient.BaseAddress, nestedClient.BaseAddress);
-                Assert.AreSame(firstResourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+                Assert.AreSame(firstWindowBinding, nestedScope.ServiceProvider.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
             }
 
             await host.DisposeAsync();
@@ -173,11 +173,11 @@ public sealed class PhotinoBlazorAutofacTests
 
     private sealed class AutofacRegisteredService : IAutofacRegisteredService;
 
-    private sealed class WindowConsumer(HttpClient httpClient, IPhotinoWebResourceHandler resourceHandler)
+    private sealed class WindowConsumer(HttpClient httpClient, PhotinoBlazorWindowScopeContext context)
     {
         public HttpClient HttpClient { get; } = httpClient;
 
-        public IPhotinoWebResourceHandler ResourceHandler { get; } = resourceHandler;
+        public PhotinoBlazorWindowBinding WindowBinding { get; } = context.WindowBinding;
     }
 
     private sealed class TrackedWindowService(Action onDispose) : IDisposable

@@ -1,4 +1,6 @@
 ﻿using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -215,5 +217,12 @@ public sealed partial class PhotinoBlazorAppBuilder
             Trace.WriteLine(text);
             Debug.Fail(text);
         }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowRootComponentsNotConfigured()
+    {
+        throw new InvalidOperationException("At least one root component must be configured before building the application.");
     }
 }

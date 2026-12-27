@@ -165,9 +165,9 @@ await using var app = builder.Build();
 var service = app.Services.GetRequiredService<MyService>();
 ```
 
-Each `PhotinoBlazorWindow` uses a child service scope. The window service provider also supplies a window-specific `HttpClient` and `IPhotinoWebResourceHandler`, while other scoped application services are resolved from that child scope.
+Each `PhotinoBlazorWindow` uses a child service scope. The window service provider also supplies a window-specific `HttpClient`, while other scoped application services are resolved from that child scope.
 
-The built-in `IPhotinoWebResourceHandler` serves the owning window's application resources. Registering a custom `IPhotinoWebResourceHandler` in DI does not replace the native WebView scheme handler or the built-in window-scoped `HttpClient`; to customize HTTP resource requests, register a custom `HttpClient` or construct `PhotinoHttpHandler` with your handler.
+The window-scoped `HttpClient` serves the owning window's application resources: GET and HEAD return the resource (or 404 when it is missing), other methods return 405 with `Allow: GET, HEAD`, and code-initiated requests never fall back to the host page. External HTTP(S) requests are forwarded to a shared pooled handler; other schemes return 404. To customize code-initiated HTTP requests, register your own `HttpClient`; to change the files served to the WebView, configure `IFileProvider` through `UseFileProvider`.
 
 ### Custom service providers
 
@@ -414,7 +414,7 @@ Callbacks must not dispose the underlying `PhotinoApp` either: `PhotinoApp` disp
 
 - `PhotinoBlazorApp` is the Blazor application facade over `PhotinoApp`.
 - `PhotinoBlazorWindow` represents one native `PhotinoWindow` hosting Blazor content.
-- Each `PhotinoBlazorWindow` has its own root components, WebView manager, Blazor dispatcher and synchronization context, service scope, resource handler, and message pipeline.
+- Each `PhotinoBlazorWindow` has its own root components, WebView manager, Blazor dispatcher and synchronization context, service scope, window-scoped `HttpClient`, and message pipeline.
 - Application services, configuration, logging, environment information, and the native application lifetime are shared through `PhotinoApp`.
 
 This architecture allows multiple Blazor windows without sharing renderer-specific state between native windows. Technical details of the two synchronization contexts, message pump, resource resolution, disposal ordering, and platform behavior are described in [ARCHITECTURE.md](https://github.com/ivanvoyager/PhotinoX.Blazor/blob/master/ARCHITECTURE.md).
@@ -575,13 +575,13 @@ Secondary windows should be created and shown on the application UI thread. Use 
 |---|---|---|
 | Application model | Blazor-specific single-app host built directly on `Photino.NET` | Blazor facade over `PhotinoX.App`: shared DI, configuration, logging, environment, initialization services, and `PhotinoApplication` lifetime |
 | Application composition | Manual `Services`/`CreateDefault`; no configuration, logging, or environment defaults | `CreateBuilder`, options validation, `ConfigurationManager`, `ILoggingBuilder`, `PhotinoEnvironment`, and custom DI containers |
-| Window hosting | One application-level `PhotinoWindow`, `PhotinoWebViewManager`, `PhotinoSynchronizationContext`, and service provider | Every `PhotinoBlazorWindow` owns its renderer, WebView manager, dispatcher, synchronization context, service scope, resource handler, and message pipeline |
+| Window hosting | One application-level `PhotinoWindow`, `PhotinoWebViewManager`, `PhotinoSynchronizationContext`, and service provider | Every `PhotinoBlazorWindow` owns its renderer, WebView manager, dispatcher, synchronization context, service scope, window-scoped `HttpClient`, and message pipeline |
 | Multiple windows | No built-in multi-window API; the sample creates a separate app per window | `CreateWindow(...)`/`CreateWindow<TComponent>(...)` with one shared application loop and independent per-window state |
 | Root components | `RootComponentList` (type + selector); additions are fire-and-forget without parameters or duplicate checks | `RootComponentsCollection` with parameters, validation before attach, JS component store support, and deterministic attach in `Start()` |
 | Window configuration | Fixed Blazor host window size/position; no named window settings | `ConfigureMainWindow`/`CreateWindow(configure:)` before WebView creation, `PhotinoAppSettings` defaults, and named window configurations |
 | Application scheme | `http://localhost/` on Windows and `app://localhost/` on Linux/macOS | `app://localhost/` on Windows, macOS, and Linux; configurable custom scheme via `PhotinoBlazorOptions` |
 | Static resources and `HttpClient` | Simple file lookup; missing resources fall through to the inner HTTP handler; no method/HEAD semantics | SPA host-page fallback for WebView navigation; strict 404/405/HEAD for app resources in `HttpClient`, no host-page fallback, and only HTTP(S) forwarded to the inner handler |
-| Resource handlers | `PhotinoHttpHandler` is tied to the application singleton | Window-scoped `HttpClient` and `IPhotinoWebResourceHandler`, a shared pooled HTTP handler, and custom handlers with defined stream ownership |
+| Resource handling | `PhotinoHttpHandler` is tied to the application singleton | Window-scoped `HttpClient` with strict GET/HEAD/404/405 resource handling, a shared pooled HTTP handler, and HTTP(S) forwarding to the inner handler |
 | URL loading | No URL loading policy or external scheme allowlist | `UrlLoading` (`OpenInWebView`/`OpenExternally`/`CancelLoad`) and `ExternalUriSchemes` allowlist (default `http`, `https`, `mailto`) |
 | Lifetime and disposal | No application disposal API; `Run()` ends with `WaitForClose()` | `Run()` returns an exit code; idempotent synchronous/asynchronous disposal, concurrent disposal safety, and `ConfigureBeforeDispose` callbacks |
 | Threading and shutdown | Reflection-based window synchronization context and blocking message pump | Per-window dispatcher/synchronization context without reflection, `ExecutionContext`/`AsyncLocal` flow, `JSDisconnectedException` on stopped transport, and timed renderer disposal |

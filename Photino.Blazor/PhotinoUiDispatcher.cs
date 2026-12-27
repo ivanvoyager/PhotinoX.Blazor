@@ -23,16 +23,5 @@ internal sealed class PhotinoUiDispatcher : IPhotinoUiDispatcher
     public bool CheckAccess() => _dispatcher.CheckAccess();
 
     /// <inheritdoc />
-    public bool TryInvoke(Action callback)
-    {
-        ArgumentNullException.ThrowIfNull(callback);
-        return _dispatcher.TryInvoke(callback);
-    }
-
-    /// <inheritdoc />
-    public bool TryInvoke<TState>(Action<TState> callback, TState state)
-    {
-        ArgumentNullException.ThrowIfNull(callback);
-        return _dispatcher.TryInvoke(callback, state);
-    }
+    public bool TryInvoke<TState>(Action<TState> callback, TState state) => _dispatcher.TryInvoke(callback, state);
 }

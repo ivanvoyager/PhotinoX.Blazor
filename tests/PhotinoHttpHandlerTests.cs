@@ -25,7 +25,7 @@ public sealed class PhotinoHttpHandlerTests
 
         using (var client = new HttpClient(
             new PhotinoHttpHandler(
-                new PhotinoWindowResourceHandler(),
+                new PhotinoBlazorWindowBinding(new Uri("app://localhost/")),
                 new NonDisposingHttpMessageHandler(sharedHandler))))
         {
         }
@@ -34,20 +34,38 @@ public sealed class PhotinoHttpHandlerTests
     }
 
     [TestMethod]
-    public async Task SendAsync_ResourceRequestUsesResourceHandlerAndDisposesStreamWithResponse()
+    public async Task SendAsync_UnboundWindowBinding_AppResourceReturnsNotFound()
     {
-        var stream = new TrackingStream();
-        var resourceHandler = new FixedResourceHandler("app://localhost/test.js", stream);
         var innerHandler = new TrackingHttpMessageHandler();
-        using var client = new HttpClient(new PhotinoHttpHandler(resourceHandler, innerHandler));
+        using var client = new HttpClient(new PhotinoHttpHandler(new PhotinoBlazorWindowBinding(new Uri("app://localhost/")), innerHandler));
 
-        using (var response = await client.GetAsync("app://localhost/test.js"))
-        {
-            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
-            Assert.IsFalse(stream.IsDisposed);
-        }
+        using var response = await client.GetAsync("app://localhost/test.js");
 
-        Assert.IsTrue(stream.IsDisposed);
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.AreEqual(0, innerHandler.SendCount);
+    }
+
+    [TestMethod]
+    public async Task SendAsync_UnboundWindowBinding_ExternalHttpRequestUsesInnerHandler()
+    {
+        var innerHandler = new TrackingHttpMessageHandler();
+        using var client = new HttpClient(new PhotinoHttpHandler(new PhotinoBlazorWindowBinding(new Uri("app://localhost/")), innerHandler));
+
+        using var response = await client.GetAsync("https://example.com/data.json");
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.AreEqual(1, innerHandler.SendCount);
+    }
+
+    [TestMethod]
+    public async Task SendAsync_UnboundWindowBinding_NonHttpSchemeReturnsNotFound()
+    {
+        var innerHandler = new TrackingHttpMessageHandler();
+        using var client = new HttpClient(new PhotinoHttpHandler(new PhotinoBlazorWindowBinding(new Uri("app://localhost/")), innerHandler));
+
+        using var response = await client.GetAsync("ftp://example.com/file.json");
+
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
         Assert.AreEqual(0, innerHandler.SendCount);
     }
 
@@ -67,32 +85,6 @@ public sealed class PhotinoHttpHandlerTests
         {
             IsDisposed = true;
             base.Dispose(disposing);
-        }
-    }
-
-    private sealed class TrackingStream : MemoryStream
-    {
-        public bool IsDisposed { get; private set; }
-
-        protected override void Dispose(bool disposing)
-        {
-            IsDisposed = true;
-            base.Dispose(disposing);
-        }
-    }
-
-    private sealed class FixedResourceHandler(string url, Stream stream) : IPhotinoWebResourceHandler
-    {
-        public Stream? HandleWebRequest(string requestUrl, out string? contentType)
-        {
-            if (string.Equals(url, requestUrl, StringComparison.Ordinal))
-            {
-                contentType = "application/javascript";
-                return stream;
-            }
-
-            contentType = null;
-            return null;
         }
     }
 }

@@ -6,8 +6,6 @@ using Microsoft.Extensions.Options;
 using Photino.Blazor;
 using Photino.NET;
 
-using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
-
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
@@ -86,7 +84,7 @@ public sealed class PhotinoBlazorWindowRootComponentsTests
     private sealed class WindowFixture : IDisposable
     {
         private readonly ServiceProvider _rootServices;
-        private readonly PhotinoWindowServiceProvider _services;
+        private readonly PhotinoBlazorWindowServiceProvider _services;
 
         public WindowFixture()
         {
@@ -94,8 +92,8 @@ public sealed class PhotinoBlazorWindowRootComponentsTests
             Window = new PhotinoWindow();
 
             var options = Options.Create(new PhotinoBlazorOptions());
-            var resourceHandler = new PhotinoWindowResourceHandler();
-            _services = new PhotinoWindowServiceProvider(_rootServices, resourceHandler, options.Value.AppBaseUri);
+            var windowBinding = new PhotinoBlazorWindowBinding(options.Value.AppBaseUri);
+            _services = new PhotinoBlazorWindowServiceProvider(_rootServices, windowBinding);
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
             var logger = NullLogger<PhotinoBlazorWindow>.Instance;
@@ -110,7 +108,7 @@ public sealed class PhotinoBlazorWindowRootComponentsTests
                 logger);
 
             BlazorWindow = new PhotinoBlazorWindow(Window, WebViewManager, RootComponents, _services, options.Value, logger);
-            resourceHandler.Handler = BlazorWindow;
+            windowBinding.Bind(BlazorWindow);
         }
 
         public PhotinoWindow Window { get; }

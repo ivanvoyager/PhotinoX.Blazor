@@ -12,13 +12,6 @@ internal interface IPhotinoUiDispatcher
     bool CheckAccess();
 
     /// <summary>
-    /// Attempts to execute a callback on the UI dispatcher thread.
-    /// </summary>
-    /// <param name="callback">The callback to execute.</param>
-    /// <returns><see langword="true"/> if the callback was executed; otherwise, <see langword="false"/>.</returns>
-    bool TryInvoke(Action callback);
-
-    /// <summary>
     /// Attempts to execute a state-based callback on the UI dispatcher thread.
     /// </summary>
     /// <typeparam name="TState">The callback state type.</typeparam>

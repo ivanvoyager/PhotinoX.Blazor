@@ -2,12 +2,10 @@
 using Photino.Blazor;
 using Photino.NET;
 
-using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
-
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
-public sealed class PhotinoSynchronizationContextTests
+public sealed class PhotinoBlazorSynchronizationContextTests
 {
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(5);
 
@@ -366,18 +364,20 @@ public sealed class PhotinoSynchronizationContextTests
         string? queuedObserved = null;
         var queuedCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        uiDispatcher.TryInvoke(() =>
-        {
-            asyncLocal.Value = "ui";
-
-            context.InvokeAsync(() =>
+        uiDispatcher.TryInvoke<object?>(
+            _ =>
             {
-                inlineObserved = asyncLocal.Value;
-                asyncLocal.Value = "inline-change";
-            }).GetAwaiter().GetResult();
+                asyncLocal.Value = "ui";
 
-            afterInline = asyncLocal.Value;
-        });
+                context.InvokeAsync(() =>
+                {
+                    inlineObserved = asyncLocal.Value;
+                    asyncLocal.Value = "inline-change";
+                }).GetAwaiter().GetResult();
+
+                afterInline = asyncLocal.Value;
+            },
+            null);
 
         await Task.Run(() =>
         {
@@ -505,8 +505,6 @@ public sealed class PhotinoSynchronizationContextTests
     private sealed class RejectingUiDispatcher : IPhotinoUiDispatcher
     {
         public bool CheckAccess() => false;
-
-        public bool TryInvoke(Action callback) => false;
 
         public bool TryInvoke<TState>(Action<TState> callback, TState state) => false;
     }

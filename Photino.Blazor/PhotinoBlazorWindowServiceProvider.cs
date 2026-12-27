@@ -5,8 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Photino.Blazor;
 
 /// <summary>
-/// Provides window-scoped services and associates the underlying service scope with the Blazor window's
-/// resource handler and application base URI.
+/// Provides window-scoped services and associates the underlying service scope with the owning window binding.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,19 +25,18 @@ namespace Photino.Blazor;
 /// nested scopes that were already being disposed when the parent disposal started.
 /// </para>
 /// </remarks>
-internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, IServiceScopeFactory, IServiceScope, IAsyncDisposable
+internal sealed class PhotinoBlazorWindowServiceProvider : IKeyedServiceProvider, IServiceScopeFactory, IServiceScope, IAsyncDisposable
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IServiceScope _scope;
-    private readonly IPhotinoWebResourceHandler _resourceHandler;
-    private readonly Uri _appBaseUri;
-    private readonly PhotinoWindowServiceProvider? _parent;
+    private readonly PhotinoBlazorWindowBinding _windowBinding;
+    private readonly PhotinoBlazorWindowServiceProvider? _parent;
 #if NET9_0_OR_GREATER
     private readonly Lock _gate = new();
 #else
     private readonly object _gate = new();
 #endif
-    private List<PhotinoWindowServiceProvider>? _children;
+    private List<PhotinoBlazorWindowServiceProvider>? _children;
     private TaskCompletionSource? _disposeCompletion;
     private List<Exception>? _disposeExceptions;
 
@@ -46,35 +44,30 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// Initializes a new window service provider and creates its underlying service scope.
     /// </summary>
     /// <param name="rootServices">The application root services.</param>
-    /// <param name="resourceHandler">The resource handler exposed for this window.</param>
-    /// <param name="appBaseUri">The application base URI used as the HttpClient base address.</param>
-    internal PhotinoWindowServiceProvider(IServiceProvider rootServices, IPhotinoWebResourceHandler resourceHandler, Uri appBaseUri)
+    /// <param name="windowBinding">The window binding shared by the window's service scopes.</param>
+    internal PhotinoBlazorWindowServiceProvider(IServiceProvider rootServices, PhotinoBlazorWindowBinding windowBinding)
         : this(
             (rootServices ?? throw new ArgumentNullException(nameof(rootServices))).GetRequiredService<IServiceScopeFactory>(),
-            resourceHandler ?? throw new ArgumentNullException(nameof(resourceHandler)),
-            appBaseUri ?? throw new ArgumentNullException(nameof(appBaseUri)),
+            windowBinding ?? throw new ArgumentNullException(nameof(windowBinding)),
             parent: null)
     {
     }
 
     /// <summary>
-    /// Initializes a window service provider for a nested scope, sharing the resource handler, base URI,
-    /// and scope factory with the parent provider.
+    /// Initializes a window service provider for a nested scope, sharing the window binding and
+    /// scope factory with the parent provider.
     /// </summary>
     /// <param name="scopeFactory">The underlying scope factory used to create the new scope.</param>
-    /// <param name="resourceHandler">The resource handler exposed for this window.</param>
-    /// <param name="appBaseUri">The application base URI used as the HttpClient base address.</param>
+    /// <param name="windowBinding">The window binding shared by the window's service scopes.</param>
     /// <param name="parent">The provider that created and tracks this nested scope.</param>
-    private PhotinoWindowServiceProvider(
+    private PhotinoBlazorWindowServiceProvider(
         IServiceScopeFactory scopeFactory,
-        IPhotinoWebResourceHandler resourceHandler,
-        Uri appBaseUri,
-        PhotinoWindowServiceProvider? parent)
+        PhotinoBlazorWindowBinding windowBinding,
+        PhotinoBlazorWindowServiceProvider? parent)
     {
         _scopeFactory = scopeFactory;
         _scope = scopeFactory.CreateScope();
-        _resourceHandler = resourceHandler;
-        _appBaseUri = appBaseUri;
+        _windowBinding = windowBinding;
         _parent = parent;
         ConfigureScopeContext();
     }
@@ -123,7 +116,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     }
 
     /// <summary>
-    /// Creates a nested scope whose services inherit the owning window's resource handler and base URI.
+    /// Creates a nested scope whose services inherit the window binding of the owning window.
     /// </summary>
     /// <returns>A new window service provider for the nested scope.</returns>
     /// <remarks>
@@ -137,7 +130,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
 
-        var child = new PhotinoWindowServiceProvider(_scopeFactory, _resourceHandler, _appBaseUri, this);
+        var child = new PhotinoBlazorWindowServiceProvider(_scopeFactory, _windowBinding, this);
 
         var registered = false;
         lock (_gate)
@@ -275,7 +268,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// <see langword="true"/> if this call started disposal; <see langword="false"/> when disposal has
     /// already started by another call, in which case the provider must not touch its scopes again.
     /// </returns>
-    private bool TryBeginDispose(out PhotinoWindowServiceProvider[] children, out TaskCompletionSource completion)
+    private bool TryBeginDispose(out PhotinoBlazorWindowServiceProvider[] children, out TaskCompletionSource completion)
     {
         lock (_gate)
         {
@@ -311,7 +304,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     /// Removes a nested scope whose disposal has finished from this provider's registry.
     /// </summary>
     /// <param name="child">The nested scope whose disposal finished.</param>
-    private void RemoveChild(PhotinoWindowServiceProvider child)
+    private void RemoveChild(PhotinoBlazorWindowServiceProvider child)
     {
         lock (_gate)
             _children?.Remove(child);
@@ -333,7 +326,7 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     }
 
     /// <summary>
-    /// Associates the window resource handler and application base URI with the window context of the new scope.
+    /// Associates the window binding with the window context of the new scope.
     /// </summary>
     /// <remarks>
     /// When the context cannot be resolved or configured, the scope is released and the failure is rethrown.
@@ -342,8 +335,8 @@ internal sealed class PhotinoWindowServiceProvider : IKeyedServiceProvider, ISer
     {
         try
         {
-            if (_scope.ServiceProvider.GetService<PhotinoWindowContext>() is { } context)
-                context.Configure(_resourceHandler, _appBaseUri);
+            if (_scope.ServiceProvider.GetService<PhotinoBlazorWindowScopeContext>() is { } context)
+                context.Configure(_windowBinding);
         }
         catch
         {

@@ -9,8 +9,6 @@ using Microsoft.JSInterop;
 using Photino.Blazor;
 using Photino.NET;
 
-using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
-
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
@@ -194,16 +192,15 @@ public sealed class PhotinoWebViewManagerTests
     private sealed class ManagerFixture : IDisposable
     {
         private readonly ServiceProvider _rootServices;
-        private readonly PhotinoWindowServiceProvider _services;
+        private readonly PhotinoBlazorWindowServiceProvider _services;
 
         public ManagerFixture(ILogger? logger = null)
         {
             _rootServices = new ServiceCollection().BuildServiceProvider();
             var options = Options.Create(new PhotinoBlazorOptions());
-            _services = new PhotinoWindowServiceProvider(
+            _services = new PhotinoBlazorWindowServiceProvider(
                 _rootServices,
-                new PhotinoWindowResourceHandler(),
-                options.Value.AppBaseUri);
+                new PhotinoBlazorWindowBinding(options.Value.AppBaseUri));
 
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);

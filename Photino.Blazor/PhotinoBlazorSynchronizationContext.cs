@@ -10,7 +10,7 @@ namespace Photino.Blazor;
 //
 // During pre-dispatch initialization, or after native dispatch has been disabled during shutdown,
 // work items are executed directly instead of going through the Photino dispatcher.
-internal sealed class PhotinoSynchronizationContext : SynchronizationContext
+internal sealed class PhotinoBlazorSynchronizationContext : SynchronizationContext
 {
     private static readonly Action<Task, object?> s_backgroundWorkThunk = static (task, state) =>
     {
@@ -20,12 +20,12 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
 
     private readonly IPhotinoUiDispatcher _dispatcher;
 
-    internal PhotinoSynchronizationContext(IPhotinoUiDispatcher dispatcher)
+    internal PhotinoBlazorSynchronizationContext(IPhotinoUiDispatcher dispatcher)
         : this(dispatcher, new State())
     {
     }
 
-    private PhotinoSynchronizationContext(IPhotinoUiDispatcher dispatcher, State state)
+    private PhotinoBlazorSynchronizationContext(IPhotinoUiDispatcher dispatcher, State state)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(state);
@@ -186,7 +186,7 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
     // shallow copy
     public override SynchronizationContext CreateCopy()
     {
-        return new PhotinoSynchronizationContext(_dispatcher, _state);
+        return new PhotinoBlazorSynchronizationContext(_dispatcher, _state);
     }
 
     // Runs the callback synchronously when the context is idle; otherwise, queues it
@@ -341,13 +341,13 @@ internal sealed class PhotinoSynchronizationContext : SynchronizationContext
     }
 
     private record WorkItem(
-        PhotinoSynchronizationContext SynchronizationContext,
+        PhotinoBlazorSynchronizationContext SynchronizationContext,
         ExecutionContext? ExecutionContext,
         SendOrPostCallback Callback,
         object? State);
 
     private sealed class ExecutionState(
-        PhotinoSynchronizationContext synchronizationContext,
+        PhotinoBlazorSynchronizationContext synchronizationContext,
         ExecutionContext? executionContext,
         TaskCompletionSource? completion,
         SendOrPostCallback callback,

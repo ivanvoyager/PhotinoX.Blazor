@@ -24,7 +24,7 @@
             $"value={s_asyncLocal.Value ?? "<null>"}");
         Program.Check(
             "after Task.Yield on Blazor synchronization context",
-            SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+            SynchronizationContext.Current?.GetType().Name == "PhotinoBlazorSynchronizationContext",
             $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
         StateHasChanged();
 
@@ -109,7 +109,7 @@
                     $"value={s_asyncLocal.Value ?? "<null>"}");
                 Program.Check(
                     $"pending yield {i} context",
-                    SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+                    SynchronizationContext.Current?.GetType().Name == "PhotinoBlazorSynchronizationContext",
                     $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
             }
 
@@ -128,7 +128,7 @@
         Program.Log($"Component Dispose: asyncLocal={s_asyncLocal.Value ?? "<null>"}; sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
         Program.Check(
             "Component Dispose on Blazor synchronization context",
-            SynchronizationContext.Current?.GetType().Name == "PhotinoSynchronizationContext",
+            SynchronizationContext.Current?.GetType().Name == "PhotinoBlazorSynchronizationContext",
             $"sc={SynchronizationContext.Current?.GetType().Name ?? "<null>"}");
     }
 }

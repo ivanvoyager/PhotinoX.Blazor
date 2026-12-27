@@ -4,7 +4,7 @@ using Photino.Blazor;
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
-public sealed class PhotinoWindowServiceProviderTests
+public sealed class PhotinoBlazorWindowServiceProviderTests
 {
     [TestMethod]
     public void GetKeyedService_ResolvesKeyedServiceFromWindowScope()
@@ -14,8 +14,8 @@ public sealed class PhotinoWindowServiceProviderTests
             services.AddKeyedScoped<TestService>("key", (_, _) => new TestService("keyed"));
             services.AddSingleton(new TestService("unkeyed"));
         });
-        var resourceHandler = new PhotinoWindowResourceHandler();
-        using var windowServices = new PhotinoWindowServiceProvider(root, resourceHandler, new Uri("app://localhost/"));
+        var windowBinding = new PhotinoBlazorWindowBinding(new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, windowBinding);
 
         var keyed = windowServices.GetKeyedService(typeof(TestService), "key");
         var unkeyed = windowServices.GetKeyedService(typeof(TestService), null);
@@ -30,23 +30,22 @@ public sealed class PhotinoWindowServiceProviderTests
     public void GetKeyedService_NullKeyPreservesWindowOverrides()
     {
         using var root = BuildRootServices();
-        var resourceHandler = new PhotinoWindowResourceHandler();
-        using var windowServices = new PhotinoWindowServiceProvider(root, resourceHandler, new Uri("app://localhost/"));
+        var windowBinding = new PhotinoBlazorWindowBinding(new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, windowBinding);
 
-        Assert.AreSame(resourceHandler, windowServices.GetKeyedService(typeof(IPhotinoWebResourceHandler), null));
+        Assert.AreSame(windowBinding, windowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
         Assert.AreSame(
-            windowServices.GetService(typeof(IPhotinoWebResourceHandler)),
-            windowServices.GetRequiredKeyedService(typeof(IPhotinoWebResourceHandler), null));
+            windowServices.GetService(typeof(PhotinoBlazorWindowScopeContext)),
+            windowServices.GetRequiredKeyedService(typeof(PhotinoBlazorWindowScopeContext), null));
     }
 
     [TestMethod]
     public void GetRequiredKeyedService_ThrowsWhenKeyedServiceIsMissing()
     {
         using var root = BuildRootServices();
-        using var windowServices = new PhotinoWindowServiceProvider(
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(
             root,
-            new PhotinoWindowResourceHandler(),
-            new Uri("app://localhost/"));
+            new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         Assert.ThrowsExactly<InvalidOperationException>(
             () => windowServices.GetRequiredKeyedService(typeof(TestService), "missing"));
@@ -56,10 +55,10 @@ public sealed class PhotinoWindowServiceProviderTests
     public void HttpClient_IsScopedPerWindowAndNestedScopeInheritsContext()
     {
         using var root = BuildRootServices();
-        var firstResourceHandler = new PhotinoWindowResourceHandler();
-        var secondResourceHandler = new PhotinoWindowResourceHandler();
-        using var firstWindow = new PhotinoWindowServiceProvider(root, firstResourceHandler, new Uri("app://localhost/"));
-        using var secondWindow = new PhotinoWindowServiceProvider(root, secondResourceHandler, new Uri("app://second/"));
+        var firstWindowBinding = new PhotinoBlazorWindowBinding(new Uri("app://localhost/"));
+        var secondWindowBinding = new PhotinoBlazorWindowBinding(new Uri("app://second/"));
+        using var firstWindow = new PhotinoBlazorWindowServiceProvider(root, firstWindowBinding);
+        using var secondWindow = new PhotinoBlazorWindowServiceProvider(root, secondWindowBinding);
 
         var firstClient = firstWindow.GetRequiredService<HttpClient>();
         var secondClient = secondWindow.GetRequiredService<HttpClient>();
@@ -68,15 +67,15 @@ public sealed class PhotinoWindowServiceProviderTests
         Assert.AreNotSame(firstClient, secondClient);
         Assert.AreEqual(new Uri("app://localhost/"), firstClient.BaseAddress);
         Assert.AreEqual(new Uri("app://second/"), secondClient.BaseAddress);
-        Assert.AreSame(firstResourceHandler, firstWindow.GetRequiredService<IPhotinoWebResourceHandler>());
-        Assert.AreSame(secondResourceHandler, secondWindow.GetRequiredService<IPhotinoWebResourceHandler>());
+        Assert.AreSame(firstWindowBinding, firstWindow.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
+        Assert.AreSame(secondWindowBinding, secondWindow.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
 
         using var nestedScope = firstWindow.CreateScope();
         var nestedClient = nestedScope.ServiceProvider.GetRequiredService<HttpClient>();
 
         Assert.AreNotSame(firstClient, nestedClient);
         Assert.AreEqual(new Uri("app://localhost/"), nestedClient.BaseAddress);
-        Assert.AreSame(firstResourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+        Assert.AreSame(firstWindowBinding, nestedScope.ServiceProvider.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
     }
 
     [TestMethod]
@@ -94,13 +93,13 @@ public sealed class PhotinoWindowServiceProviderTests
     public void HttpClient_IsInjectedIntoWindowScopedServices()
     {
         using var root = BuildRootServices(services => services.AddScoped<WindowService>());
-        var resourceHandler = new PhotinoWindowResourceHandler();
-        using var windowServices = new PhotinoWindowServiceProvider(root, resourceHandler, new Uri("app://localhost/"));
+        var windowBinding = new PhotinoBlazorWindowBinding(new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, windowBinding);
 
         var service = windowServices.GetRequiredService<WindowService>();
 
         Assert.AreSame(windowServices.GetRequiredService<HttpClient>(), service.HttpClient);
-        Assert.AreSame(resourceHandler, service.ResourceHandler);
+        Assert.AreSame(windowBinding, service.WindowBinding);
     }
 
     [TestMethod]
@@ -110,7 +109,7 @@ public sealed class PhotinoWindowServiceProviderTests
         using var root = BuildRootServices(services =>
         {
             services.AddScoped(_ => new TrackedDisposable(() => disposed = true));
-            services.AddScoped<PhotinoWindowContext>(serviceProvider =>
+            services.AddScoped<PhotinoBlazorWindowScopeContext>(serviceProvider =>
             {
                 _ = serviceProvider.GetRequiredService<TrackedDisposable>();
                 throw new InvalidOperationException("Context resolution failed.");
@@ -118,10 +117,9 @@ public sealed class PhotinoWindowServiceProviderTests
         });
 
         var exception = Assert.ThrowsExactly<InvalidOperationException>(
-            () => new PhotinoWindowServiceProvider(
+            () => new PhotinoBlazorWindowServiceProvider(
                 root,
-                new PhotinoWindowResourceHandler(),
-                new Uri("app://localhost/")));
+                new PhotinoBlazorWindowBinding(new Uri("app://localhost/"))));
 
         Assert.AreEqual("Context resolution failed.", exception.Message);
         Assert.IsTrue(disposed);
@@ -139,15 +137,15 @@ public sealed class PhotinoWindowServiceProviderTests
         var factory = new CustomServiceProviderFactory();
         var builder = factory.CreateBuilder(services);
         using var root = (CustomRootServiceProvider)factory.CreateServiceProvider(builder);
-        var resourceHandler = new PhotinoWindowResourceHandler();
-        using var windowServices = new PhotinoWindowServiceProvider(root, resourceHandler, new Uri("app://localhost/"));
+        var windowBinding = new PhotinoBlazorWindowBinding(new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, windowBinding);
 
         var client = windowServices.GetRequiredService<HttpClient>();
         var windowService = windowServices.GetRequiredService<WindowService>();
 
         Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
         Assert.AreSame(client, windowService.HttpClient);
-        Assert.AreSame(resourceHandler, windowService.ResourceHandler);
+        Assert.AreSame(windowBinding, windowService.WindowBinding);
 
         await using (var nestedScope = ((IServiceProvider)windowServices).CreateAsyncScope())
         {
@@ -155,7 +153,7 @@ public sealed class PhotinoWindowServiceProviderTests
 
             Assert.AreNotSame(client, nestedClient);
             Assert.AreEqual(client.BaseAddress, nestedClient.BaseAddress);
-            Assert.AreSame(resourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+            Assert.AreSame(windowBinding, nestedScope.ServiceProvider.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
             _ = nestedScope.ServiceProvider.GetRequiredService<TrackedDisposable>();
         }
 
@@ -167,10 +165,9 @@ public sealed class PhotinoWindowServiceProviderTests
     {
         var userClient = new HttpClient();
         using var root = BuildRootServices(services => services.AddScoped(_ => userClient));
-        using var windowServices = new PhotinoWindowServiceProvider(
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(
             root,
-            new PhotinoWindowResourceHandler(),
-            new Uri("app://localhost/"));
+            new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         Assert.AreSame(userClient, windowServices.GetRequiredService<HttpClient>());
     }
@@ -181,7 +178,7 @@ public sealed class PhotinoWindowServiceProviderTests
         var disposeCount = 0;
         using var root = BuildRootServices(
             services => services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref disposeCount))));
-        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         var nested = windowServices.CreateScope();
         _ = nested.ServiceProvider.GetRequiredService<TrackedDisposable>();
@@ -202,9 +199,9 @@ public sealed class PhotinoWindowServiceProviderTests
         var disposeCount = 0;
         using var root = BuildRootServices(
             services => services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref disposeCount))));
-        using var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
-        var nested = (PhotinoWindowServiceProvider)windowServices.CreateScope();
+        var nested = (PhotinoBlazorWindowServiceProvider)windowServices.CreateScope();
         _ = nested.ServiceProvider.GetRequiredService<TrackedDisposable>();
 
         await nested.DisposeAsync();
@@ -225,7 +222,7 @@ public sealed class PhotinoWindowServiceProviderTests
             services.AddScoped<FailingAsyncDisposable>();
             services.AddScoped(_ => new TrackedDisposable(() => Interlocked.Increment(ref remainingScopeDisposeCount)));
         });
-        using var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        using var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         var failing = windowServices.CreateScope();
         _ = failing.ServiceProvider.GetRequiredService<FailingAsyncDisposable>();
@@ -243,7 +240,7 @@ public sealed class PhotinoWindowServiceProviderTests
     public async Task CreateScope_AfterDisposalStarted_ThrowsObjectDisposedException()
     {
         using var root = BuildRootServices();
-        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         await windowServices.DisposeAsync();
 
@@ -254,10 +251,9 @@ public sealed class PhotinoWindowServiceProviderTests
     public void CreateScope_WhenDisposalStartsDuringCreation_ThrowsObjectDisposedException()
     {
         var scopeFactory = new DisposingScopeFactory();
-        var windowServices = new PhotinoWindowServiceProvider(
+        var windowServices = new PhotinoBlazorWindowServiceProvider(
             new ServiceProviderStub(scopeFactory),
-            new PhotinoWindowResourceHandler(),
-            new Uri("app://localhost/"));
+            new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         scopeFactory.Parent = windowServices;
 
@@ -280,7 +276,7 @@ public sealed class PhotinoWindowServiceProviderTests
                 gate.Task,
                 started,
                 () => Interlocked.Increment(ref disposeCount))));
-        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
         var nested = windowServices.CreateScope();
         _ = nested.ServiceProvider.GetRequiredService<BlockingAsyncDisposable>();
@@ -310,9 +306,9 @@ public sealed class PhotinoWindowServiceProviderTests
                 gate.Task,
                 started,
                 () => Interlocked.Increment(ref disposeCount))));
-        var windowServices = new PhotinoWindowServiceProvider(root, new PhotinoWindowResourceHandler(), new Uri("app://localhost/"));
+        var windowServices = new PhotinoBlazorWindowServiceProvider(root, new PhotinoBlazorWindowBinding(new Uri("app://localhost/")));
 
-        var nested = (PhotinoWindowServiceProvider)windowServices.CreateScope();
+        var nested = (PhotinoBlazorWindowServiceProvider)windowServices.CreateScope();
         _ = nested.ServiceProvider.GetRequiredService<BlockingAsyncDisposable>();
 
         var childDispose = nested.DisposeAsync().AsTask();
@@ -342,10 +338,10 @@ public sealed class PhotinoWindowServiceProviderTests
         public string Value { get; } = value;
     }
 
-    private sealed class WindowService(HttpClient httpClient, IPhotinoWebResourceHandler resourceHandler)
+    private sealed class WindowService(HttpClient httpClient, PhotinoBlazorWindowScopeContext context)
     {
         public HttpClient HttpClient { get; } = httpClient;
-        public IPhotinoWebResourceHandler ResourceHandler { get; } = resourceHandler;
+        public PhotinoBlazorWindowBinding WindowBinding { get; } = context.WindowBinding;
     }
 
     private sealed class TrackedDisposable(Action onDispose) : IDisposable
@@ -378,7 +374,7 @@ public sealed class PhotinoWindowServiceProviderTests
     {
         private int _created;
 
-        public PhotinoWindowServiceProvider? Parent { get; set; }
+        public PhotinoBlazorWindowServiceProvider? Parent { get; set; }
 
         public int FailingScopeDisposeCount { get; private set; }
 

@@ -17,14 +17,13 @@ This document describes the managed architecture of PhotinoX.Blazor for contribu
 ```text
 PhotinoX.Blazor public API
     ├── PhotinoBlazorApp / PhotinoBlazorAppBuilder
-    ├── PhotinoBlazorWindow / PhotinoBlazorOptions / RootComponentsCollection
-    └── PhotinoHttpHandler / IPhotinoWebResourceHandler
+    └── PhotinoBlazorWindow / PhotinoBlazorOptions / RootComponentsCollection
         ↓
 PhotinoX.Blazor internals
     ├── PhotinoWebViewManager (WebViewManager transport)
-    ├── PhotinoSynchronizationContext / PhotinoBlazorDispatcher / PhotinoUiDispatcher
-    ├── PhotinoWindowServiceProvider / PhotinoWindowContext
-    └── PhotinoWindowResourceHandler / PhotinoHttpMessageHandlerProvider / NonDisposingHttpMessageHandler
+    ├── PhotinoBlazorSynchronizationContext / PhotinoBlazorDispatcher / PhotinoUiDispatcher
+    ├── PhotinoBlazorWindowServiceProvider / PhotinoBlazorWindowScopeContext
+    └── PhotinoBlazorWindowBinding / PhotinoHttpHandler / PhotinoHttpMessageHandlerProvider / NonDisposingHttpMessageHandler
         ↓
 PhotinoX.App (PhotinoApp / PhotinoAppBuilder / PhotinoEnvironment / configuration / logging / DI)
         ↓
@@ -62,31 +61,30 @@ OS-native WebView
 
 ### Per-window service scope and DI
 
-`PhotinoWindowServiceProvider` is the service provider used by the Blazor renderer for one window. It implements `IKeyedServiceProvider`, `IServiceScopeFactory`, `IServiceScope`, and `IAsyncDisposable`:
+`PhotinoBlazorWindowServiceProvider` is the service provider used by the Blazor renderer for one window. It implements `IKeyedServiceProvider`, `IServiceScopeFactory`, `IServiceScope`, and `IAsyncDisposable`:
 
 - Construction creates one underlying `IServiceScope` in the root container.
 - `GetService` returns the provider itself for `IServiceProvider` and `IServiceScopeFactory`; all other requests delegate to the underlying scope.
 - Keyed resolution delegates to the underlying scope when it implements `IKeyedServiceProvider`; keyed requests with a null key fall back to `GetService`.
-- `CreateScope()` creates a nested `PhotinoWindowServiceProvider` that shares the scope factory, resource handler, and base URI, so nested scopes inherit the window's `HttpClient` and resource handler binding.
+- `CreateScope()` creates a nested `PhotinoBlazorWindowServiceProvider` that shares the scope factory and window binding, so nested scopes inherit the window's `HttpClient`, base URI and binding.
 - `Dispose()` and `DisposeAsync()` dispose the underlying scope.
 
-Each window scope has a scoped `PhotinoWindowContext` holding the window's `IPhotinoWebResourceHandler` reference and `AppBaseUri`. `PhotinoWindowServiceProvider` configures it immediately after creating the scope; if context configuration fails, the scope is disposed and the exception is rethrown, leaving no half-configured scope behind.
+Each window scope has a scoped `PhotinoBlazorWindowScopeContext` holding the window's `PhotinoBlazorWindowBinding` reference, which carries the window's `AppBaseUri` and the owning window. `PhotinoBlazorWindowServiceProvider` configures it immediately after creating the scope; if context configuration fails, the scope is disposed and the exception is rethrown, leaving no half-configured scope behind.
 
 `AddPhotinoWindowServices()` registers:
 
-- `PhotinoWindowContext` (scoped, `TryAddScoped`).
+- `PhotinoBlazorWindowScopeContext` (scoped, `TryAddScoped`).
 - `PhotinoHttpMessageHandlerProvider` (singleton, `TryAddSingleton`) owning one shared `SocketsHttpHandler` with `PooledConnectionLifetime = 15 minutes`.
-- `IPhotinoWebResourceHandler` (scoped, `TryAddScoped`) resolved from `PhotinoWindowContext.ResourceHandler`.
-- `HttpClient` (scoped, `TryAddScoped`) with `BaseAddress = context.AppBaseUri` and handler chain `PhotinoHttpHandler(resourceHandler, NonDisposingHttpMessageHandler(shared SocketsHttpHandler))`. User registrations take priority because the built-in registration uses `TryAddScoped`.
+- `HttpClient` (scoped, `TryAddScoped`) with `BaseAddress = context.WindowBinding.AppBaseUri` and handler chain `PhotinoHttpHandler(context.WindowBinding, NonDisposingHttpMessageHandler(shared SocketsHttpHandler))`. User registrations take priority because the built-in registration uses `TryAddScoped`.
 
 The ownership chain is deliberate:
 
 - The scoped `HttpClient` is created with `disposeHandler: true`, so disposing the scope disposes `PhotinoHttpHandler`.
-- `PhotinoHttpHandler` owns its `InnerHandler` (documented on the public type).
+- `PhotinoHttpHandler` is internal and owns its `InnerHandler`.
 - `NonDisposingHttpMessageHandler` wraps the shared `SocketsHttpHandler` through an `HttpMessageInvoker(..., disposeHandler: false)`, so disposing one window's `HttpClient` never disposes the application-wide pooled handler.
 - `PhotinoHttpMessageHandlerProvider` disposes the shared `SocketsHttpHandler` when the root container is disposed.
 
-`PhotinoWindowResourceHandler` is a stable internal `IPhotinoWebResourceHandler` reference for a window under construction. The window service provider and its scoped `HttpClient` need a handler before the owning `PhotinoBlazorWindow` and its WebView manager exist. The handler is bound (`Handler = window`) after the window is created; until then it returns `null`. Because the public window is returned only after binding, code that resolves the window-scoped `HttpClient` sees the attached window.
+`PhotinoBlazorWindowBinding` holds the application base URI and a write-once internal reference to a window under construction. The binding is constructed with the validated `PhotinoBlazorOptions.AppBaseUri` before the window service provider and its scoped `HttpClient` are created, because they need the base URI and the window reference before the owning `PhotinoBlazorWindow` and its WebView manager exist. The owning window binds itself with `Bind(window)` after it is created; while `IsBound` is `false`, `PhotinoHttpHandler` sends HTTP(S) requests to the inner handler and returns `404` for other schemes. Because the public window is returned only after binding, code that resolves the window-scoped `HttpClient` sees the attached window.
 
 ### Window creation order
 
@@ -95,11 +93,11 @@ The ownership chain is deliberate:
 1. Create `PhotinoWindow`: a root window for the main window, or `new PhotinoWindow(parent)` for a secondary window.
 2. Apply native window settings: built-in main-window defaults, `PhotinoAppSettings`, then the caller's `configure` delegate. Named configurations are applied through `ApplyWindowSettings`; secondary windows without a name apply `WindowDefaults`.
 3. Create `RootComponentsCollection`; the main window shares the builder's `JSComponentConfigurationStore`, while a secondary window creates its own store.
-4. Create a window `PhotinoSynchronizationContext` and `PhotinoBlazorDispatcher`.
-5. Create `PhotinoWindowResourceHandler`, resolve `IOptions<PhotinoBlazorOptions>`, and create `PhotinoWindowServiceProvider` (which creates and configures the service scope).
+4. Create a window `PhotinoBlazorSynchronizationContext` and `PhotinoBlazorDispatcher`.
+5. Resolve `IOptions<PhotinoBlazorOptions>`, create `PhotinoBlazorWindowBinding(options.Value.AppBaseUri)`, and create `PhotinoBlazorWindowServiceProvider` (which creates and configures the service scope).
 6. Create `PhotinoWebViewManager` with the window, window service provider, dispatcher, file provider, JS component store, and options. Its constructor subscribes to native window events and starts the message pumps.
 7. Create `PhotinoBlazorWindow`, which subscribes to `NavigationStarting` and `NewWindowRequested`.
-8. Bind `resourceHandler.Handler` to the window and register the native custom-scheme handler `window.RegisterCustomSchemeHandler(options.Value.AppBaseUri.Scheme, window.HandleWebRequest)`.
+8. Bind the `PhotinoBlazorWindowBinding` to the window (`windowBinding.Bind(window)`) and register the native custom-scheme handler `window.RegisterCustomSchemeHandler(appBaseUri.Scheme, window.HandleWebRequest)`.
 9. Add the window to the application's tracked window list under the tracking lock. If application window disposal has already started, the new window is disposed immediately and `ObjectDisposedException` is thrown.
 10. Register the native `Closed` handler to start window disposal.
 
@@ -112,9 +110,9 @@ Each `PhotinoBlazorWindow` owns:
 - The native `PhotinoWindow`.
 - Its `PhotinoWebViewManager` (renderer transport, message pumps, resource resolution).
 - Its `RootComponentsCollection` and `JSComponentConfigurationStore` (main window shares the builder's store; secondary windows have their own).
-- Its `PhotinoSynchronizationContext`, `PhotinoBlazorDispatcher`, and per-window synchronization state.
-- Its `PhotinoWindowServiceProvider` scope and `PhotinoWindowContext`.
-- Its `PhotinoWindowResourceHandler` and `HttpClient` instance.
+- Its `PhotinoBlazorSynchronizationContext`, `PhotinoBlazorDispatcher`, and per-window synchronization state.
+- Its `PhotinoBlazorWindowServiceProvider` scope and `PhotinoBlazorWindowScopeContext`.
+- Its `PhotinoBlazorWindowBinding` and `HttpClient` instance.
 - Its `UrlLoading` event and native navigation handlers.
 
 Application-level configuration, logging, singleton services, the root `IFileProvider`, and the native application lifetime are shared through `PhotinoApp`/`PhotinoApplication`. `PhotinoBlazorApp` tracks Blazor windows in a lock-protected list and exposes the main window; no renderer state is shared between windows.
@@ -156,7 +154,7 @@ PhotinoX.Blazor involves two different synchronization contexts with different r
 | Context | Owner | Scope | Purpose |
 |---|---|---|---|
 | `Photino.NET.PhotinoSynchronizationContext` | `PhotinoX` | One native application run generation | Application-level context installed on the dispatcher thread by `PhotinoApplication.Run()`; keeps `await` continuations from Photino callbacks on the dispatcher thread. |
-| `Photino.Blazor.PhotinoSynchronizationContext` | `PhotinoX.Blazor` | One Blazor window/renderer | Serializes Blazor renderer work items, flows and restores `ExecutionContext`, and exposes itself as `SynchronizationContext.Current` while component work executes. |
+| `Photino.Blazor.PhotinoBlazorSynchronizationContext` | `PhotinoX.Blazor` | One Blazor window/renderer | Serializes Blazor renderer work items, flows and restores `ExecutionContext`, and exposes itself as `SynchronizationContext.Current` while component work executes. |
 
 ### Application-level context
 
@@ -171,7 +169,7 @@ The full application-level contract is described in the [PhotinoX architecture](
 
 ### Blazor renderer context
 
-Each Blazor window creates its own `Photino.Blazor.PhotinoSynchronizationContext` over an `IPhotinoUiDispatcher` adapter (`PhotinoUiDispatcher`) around the application's `PhotinoDispatcher`. `PhotinoBlazorDispatcher` (a `Microsoft.AspNetCore.Components.Dispatcher`) wraps that context and is passed to `WebViewManager`.
+Each Blazor window creates its own `Photino.Blazor.PhotinoBlazorSynchronizationContext` over an `IPhotinoUiDispatcher` adapter (`PhotinoUiDispatcher`) around the application's `PhotinoDispatcher`. `PhotinoBlazorDispatcher` (a `Microsoft.AspNetCore.Components.Dispatcher`) wraps that context and is passed to `WebViewManager`.
 
 Behavior of the Blazor synchronization context:
 
@@ -179,20 +177,20 @@ Behavior of the Blazor synchronization context:
 - **Execution context preservation.** Each queued work item captures `ExecutionContext` (unless flow is suppressed) and restores it around the callback; component `AsyncLocal<T>` values and `CultureInfo` flow across `Task.Yield` and other continuations.
 - **`SynchronizationContext.Current`.** `ExecuteSynchronouslyCore` sets the Blazor context as current while the callback runs and restores the previous context in `finally`. Component code therefore sees the Blazor synchronization context, not the application-level `PhotinoSynchronizationContext`.
 - **Marshaling to the UI thread.** When the context is not already on the dispatcher thread (`IPhotinoUiDispatcher.CheckAccess()` is false), `TryInvoke` schedules the execution through the application `PhotinoDispatcher`. If dispatch is available, the callback runs on the dispatcher thread. If `TryInvoke` returns `false` (before native dispatch is available or after native dispatch has been disabled during shutdown), the context executes the callback directly on the current thread. This fallback preserves ordering and `ExecutionContext`, but it does not guarantee UI-thread affinity.
-- **`CreateCopy()`.** Returns a new `PhotinoSynchronizationContext` that shares the same `_dispatcher` and `_state`, so copies participate in the same serialized queue. It does not create an independent queue.
+- **`CreateCopy()`.** Returns a new `PhotinoBlazorSynchronizationContext` that shares the same `_dispatcher` and `_state`, so copies participate in the same serialized queue. It does not create an independent queue.
 - **`UnhandledException`.** Background work exceptions are dispatched through the context's `UnhandledException` event; `PhotinoBlazorDispatcher` forwards it to the Blazor dispatcher's `OnUnhandledException`.
 
-`PhotinoBlazorDispatcher.CheckAccess()` returns `SynchronizationContext.Current == _context`; it does not check the native UI thread directly. When `CheckAccess()` is true, its `InvokeAsync` overloads execute the work item inline; otherwise they call the context's `InvokeAsync`. `PhotinoUiDispatcher` exposes only `CheckAccess`, `TryInvoke(Action)`, and `TryInvoke<TState>(Action<TState>, TState)` from the application `PhotinoDispatcher`.
+`PhotinoBlazorDispatcher.CheckAccess()` returns `SynchronizationContext.Current == _context`; it does not check the native UI thread directly. When `CheckAccess()` is true, its `InvokeAsync` overloads execute the work item inline; otherwise they call the context's `InvokeAsync`. `PhotinoUiDispatcher` exposes only `CheckAccess` and `TryInvoke<TState>(Action<TState>, TState)` from the application `PhotinoDispatcher`.
 
 ### How the two contexts interact
 
 - Both contexts target the same dispatcher thread while native dispatch is available. The application context is the ambient context during native callbacks on the dispatcher thread; the Blazor context becomes current only while Blazor work items execute and is restored afterward.
-- During a component callback, `SynchronizationContext.Current` is the window's `Photino.Blazor.PhotinoSynchronizationContext`. An `await` inside component code captures that context, not the application context. When the component callback returns, the previous context is restored.
-- A background call through `PhotinoBlazorDispatcher` or `PhotinoSynchronizationContext.InvokeAsync` re-enters the Blazor queue and marshals through `PhotinoDispatcher`; if the application run is active, it executes on the UI thread with the calling `ExecutionContext` (for example a background `AsyncLocal` and `CultureInfo`). That background execution context does not overwrite the AsyncLocal state of an already suspended component continuation.
+- During a component callback, `SynchronizationContext.Current` is the window's `Photino.Blazor.PhotinoBlazorSynchronizationContext`. An `await` inside component code captures that context, not the application context. When the component callback returns, the previous context is restored.
+- A background call through `PhotinoBlazorDispatcher` or `PhotinoBlazorSynchronizationContext.InvokeAsync` re-enters the Blazor queue and marshals through `PhotinoDispatcher`; if the application run is active, it executes on the UI thread with the calling `ExecutionContext` (for example a background `AsyncLocal` and `CultureInfo`). That background execution context does not overwrite the AsyncLocal state of an already suspended component continuation.
 - Application-level code outside component work (for example a native window event handler or `PhotinoApplication` callback) sees the run-bound `Photino.NET.PhotinoSynchronizationContext`, subject to its run-generation rules.
 - No custom or separate `TaskScheduler` is used. Incoming and outgoing messages go through the channel pumps described in [WebView message pump](#webview-message-pump), and Blazor work is serialized by the per-window context's task chain rather than a scheduler. Shutdown fallback is the direct execution path in the Blazor context when `IPhotinoUiDispatcher.TryInvoke` fails.
 
-These behaviors are exercised by `PhotinoSynchronizationContextTests`, `PhotinoBlazorWindowDisposeTests`, and the cross-platform smoke harness (`AsyncLocal`/culture across `Task.Yield`, UI and background `InvokeAsync`, pending yields, and shutdown with pending operations).
+These behaviors are exercised by `PhotinoBlazorSynchronizationContextTests`, `PhotinoBlazorWindowDisposeTests`, and the cross-platform smoke harness (`AsyncLocal`/culture across `Task.Yield`, UI and background `InvokeAsync`, pending yields, and shutdown with pending operations).
 
 ## WebView message pump
 
@@ -252,13 +250,13 @@ Because the WebView path is used for top-level navigation and static assets, ext
 
 ### Code-initiated requests (`HttpClient`)
 
-`PhotinoHttpHandler` is a public `DelegatingHandler` that bridges `HttpClient` to `IPhotinoWebResourceHandler`. It receives the window-scoped resource handler (the internal `PhotinoWindowResourceHandler` when using the built-in registration) and an inner handler for non-application requests.
+`PhotinoHttpHandler` is an internal `DelegatingHandler` that bridges the window-scoped `HttpClient` to the owning `PhotinoBlazorWindow`. It receives the window-scoped `PhotinoBlazorWindowBinding` and an inner handler for non-application requests.
 
 `SendAsync` rules:
 
 1. Non-absolute request URIs are not intercepted; they are passed to the inner handler so `HttpClient` can resolve them against `BaseAddress`.
-2. If the resource handler is the built-in `PhotinoWindowResourceHandler` (after binding) or a `PhotinoBlazorWindow`, the request goes through `SendWindowResourceRequestAsync`.
-3. Otherwise the handler uses the legacy `IPhotinoWebResourceHandler.HandleWebRequest(url, out contentType)` contract: a non-null stream returns `200 OK` with `StreamContent`; `null` passes the request to the inner handler.
+2. Until the owning window is bound, HTTP(S) requests are passed to the inner handler and any other scheme (including the application scheme) returns `404`.
+3. Once the window is attached, the request goes through `SendWindowResourceRequestAsync`.
 
 `SendWindowResourceRequestAsync` order and semantics:
 
@@ -270,24 +268,7 @@ Because the WebView path is used for top-level navigation and static assets, ext
 6. **Body handling.** For `GET`, the result stream becomes `StreamContent` and the status code and content type are copied to `HttpResponseMessage`. For `HEAD`, the status and headers are returned with an empty `ByteArrayContent`, and the resource stream is disposed instead of being sent.
 7. **Content type.** `SetContentType` applies the value only when it parses as a valid `MediaTypeHeaderValue`.
 
-Custom `IPhotinoWebResourceHandler` implementations registered by the application use the legacy branch in `SendAsync`, not the strict window semantics above. Registering a custom `IPhotinoWebResourceHandler` in DI does not replace the native WebView scheme handler or the built-in window-scoped `HttpClient`; applications that need custom HTTP resource behavior register their own `HttpClient` or construct `PhotinoHttpHandler` with their handler.
-
-### `IPhotinoWebResourceHandler` contract
-
-The public interface has one member:
-
-```csharp
-Stream? HandleWebRequest(string url, out string? contentType);
-```
-
-Contract:
-
-- The handler can be called for any absolute request URI, including external hosts. Implementations must return `null` unless they own the requested URL.
-- Ownership of the returned stream transfers to the caller, which disposes it when the response completes. Implementations must return a new stream for each request, not a shared or cached stream.
-- The content type is returned through `contentType` when available.
-- The built-in window handler implements this interface (`PhotinoBlazorWindow : IPhotinoWebResourceHandler`); the internal `PhotinoWindowResourceHandler` adapter delegates to the attached window.
-
-The legacy `PhotinoHttpHandler` branch preserves this contract for custom handlers. It does not apply the built-in 404/405/HEAD/no-host-page-fallback policy to custom handlers.
+There is a single resource policy for code-initiated requests: the rules in this section apply to every request made through the window-scoped `HttpClient`. To customize code-initiated HTTP requests, register a custom `HttpClient`; to change the files served to the WebView, configure the `IFileProvider` through `UseFileProvider`.
 
 ## Shutdown and disposal contracts
 
@@ -355,7 +336,6 @@ Known limits and non-guarantees:
 - A renderer disposal that exceeds `RendererDisposeTimeout` (5 seconds by default) is logged and disposal continues; a late renderer failure is logged asynchronously and does not change the already-completed disposal result.
 - `PhotinoBlazorWindow.IsDisposed` rejects requests started after disposal begins; it does not synchronize requests already running concurrently with disposal.
 - Dynamic root-component changes after startup are not supported; root components are fixed before `Show()`/`Run()`.
-- Custom `IPhotinoWebResourceHandler` implementations retain the legacy `PhotinoHttpHandler` behavior and are responsible for their own URI filtering, stream ownership, and per-request stream creation.
 
 ## References
 

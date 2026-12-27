@@ -341,12 +341,12 @@ public sealed class PhotinoBlazorAppBuilderTests
 
             var windowServices = host.App.MainBlazorWindow.WindowServices;
             var client = windowServices.GetRequiredService<HttpClient>();
-            var resourceHandler = windowServices.GetRequiredService<IPhotinoWebResourceHandler>();
+            var windowBinding = windowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding;
             _ = windowServices.GetRequiredService<TrackedWindowService>();
             _ = host.App.Services.GetRequiredService<TrackedApplicationService>();
 
             Assert.AreEqual(new Uri("app://localhost/"), client.BaseAddress);
-            Assert.AreSame(resourceHandler, windowServices.GetRequiredService<IPhotinoWebResourceHandler>());
+            Assert.AreSame(windowBinding, windowServices.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
 
             using (var nestedScope = windowServices.CreateScope())
             {
@@ -354,7 +354,7 @@ public sealed class PhotinoBlazorAppBuilderTests
 
                 Assert.AreNotSame(client, nestedClient);
                 Assert.AreEqual(client.BaseAddress, nestedClient.BaseAddress);
-                Assert.AreSame(resourceHandler, nestedScope.ServiceProvider.GetRequiredService<IPhotinoWebResourceHandler>());
+                Assert.AreSame(windowBinding, nestedScope.ServiceProvider.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding);
             }
 
             await host.DisposeAsync();

@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.ComponentModel;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Photino.NET;
@@ -8,9 +9,9 @@ namespace Photino.Blazor;
 /// <summary>
 /// Represents a Photino window that hosts Blazor content.
 /// </summary>
-public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
+public sealed partial class PhotinoBlazorWindow
 {
-    private readonly PhotinoWindowServiceProvider _services;
+    private readonly PhotinoBlazorWindowServiceProvider _services;
     private readonly ILogger _logger;
     private readonly HashSet<string> _externalUriSchemes;
 #if NET9_0_OR_GREATER
@@ -29,7 +30,7 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         PhotinoWindow window,
         PhotinoWebViewManager webViewManager,
         RootComponentsCollection rootComponents,
-        PhotinoWindowServiceProvider services,
+        PhotinoBlazorWindowServiceProvider services,
         PhotinoBlazorOptions options,
         ILogger logger)
     {
@@ -76,9 +77,14 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
     internal bool IsDisposed => Volatile.Read(ref _disposeCompletion) is not null;
 
     /// <summary>
-    /// Gets the window-scoped service provider.
+    /// Gets the window-scoped service provider for test access only.
     /// </summary>
-    internal PhotinoWindowServiceProvider WindowServices => _services;
+    /// <remarks>
+    /// This member exists only so tests can inspect window scope lifetime and service resolution.
+    /// Do not use it outside tests.
+    /// </remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    internal PhotinoBlazorWindowServiceProvider WindowServices => _services;
 
     /// <summary>
     /// Occurs before the Blazor WebView loads a top-level URL.
@@ -250,18 +256,6 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         Window.Show();
     }
 
-    /// <inheritdoc />
-    public Stream? HandleWebRequest(string url, out string? contentType)
-    {
-        if (IsDisposed)
-        {
-            contentType = null;
-            return null;
-        }
-
-        return WebViewManager.HandleWebRequestCore(url, out contentType);
-    }
-
     /// <summary>
     /// Handles a custom scheme request registered with the native window.
     /// </summary>
@@ -278,7 +272,13 @@ public sealed partial class PhotinoBlazorWindow : IPhotinoWebResourceHandler
         _ = sender;
         _ = scheme;
 
-        return HandleWebRequest(url, out contentType);
+        if (IsDisposed)
+        {
+            contentType = null;
+            return null;
+        }
+
+        return WebViewManager.HandleWebRequestCore(url, out contentType);
     }
 
     /// <summary>

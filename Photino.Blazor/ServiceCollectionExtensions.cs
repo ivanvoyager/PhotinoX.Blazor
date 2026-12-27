@@ -45,7 +45,7 @@ internal static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers the window-scoped resource handler and HttpClient used by Blazor windows.
+    /// Registers the window context and HttpClient used by Blazor windows.
     /// </summary>
     /// <param name="services">The service collection to configure.</param>
     /// <returns>The service collection.</returns>
@@ -53,15 +53,12 @@ internal static class ServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddScoped<PhotinoWindowContext>();
+        services.TryAddScoped<PhotinoBlazorWindowScopeContext>();
         services.TryAddSingleton<PhotinoHttpMessageHandlerProvider>();
-
-        services.TryAddScoped<IPhotinoWebResourceHandler>(static serviceProvider =>
-            serviceProvider.GetRequiredService<PhotinoWindowContext>().ResourceHandler);
 
         services.TryAddScoped<HttpClient>(static serviceProvider =>
         {
-            var context = serviceProvider.GetRequiredService<PhotinoWindowContext>();
+            var windowBinding = serviceProvider.GetRequiredService<PhotinoBlazorWindowScopeContext>().WindowBinding;
             var messageHandlerProvider = serviceProvider.GetRequiredService<PhotinoHttpMessageHandlerProvider>();
 
             // PhotinoHttpHandler owns its inner handler, while the shared SocketsHttpHandler is owned
@@ -69,11 +66,11 @@ internal static class ServiceCollectionExtensions
             // its own PhotinoHttpHandler without disposing the shared handler.
             return new HttpClient(
                 new PhotinoHttpHandler(
-                    context.ResourceHandler,
+                    windowBinding,
                     new NonDisposingHttpMessageHandler(messageHandlerProvider.Handler)),
                 disposeHandler: true)
             {
-                BaseAddress = context.AppBaseUri
+                BaseAddress = windowBinding.AppBaseUri
             };
         });
 

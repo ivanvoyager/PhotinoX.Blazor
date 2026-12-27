@@ -9,7 +9,11 @@
     <ProjectReference Include="..\Photino.Blazor\PhotinoX.Blazor.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' != 'net11.0'">
+    <PackageReference Include="Autofac.Extensions.DependencyInjection" Version="11.0.3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <PackageReference Include="Autofac.Extensions.DependencyInjection" Version="12.0.0" />
   </ItemGroup>
 

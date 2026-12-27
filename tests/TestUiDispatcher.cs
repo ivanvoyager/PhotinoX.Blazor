@@ -27,23 +27,13 @@ internal sealed class TestUiDispatcher : IPhotinoUiDispatcher, IDisposable
 
     public bool CheckAccess() => Environment.CurrentManagedThreadId == _threadId;
 
-    public bool TryInvoke(Action callback)
-    {
-        ArgumentNullException.ThrowIfNull(callback);
-        return TryInvokeCore(callback);
-    }
-
     public bool TryInvoke<TState>(Action<TState> callback, TState state)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        return TryInvokeCore(() => callback(state));
-    }
 
-    private bool TryInvokeCore(Action callback)
-    {
         if (CheckAccess())
         {
-            callback();
+            callback(state);
             return true;
         }
 
@@ -58,7 +48,7 @@ internal sealed class TestUiDispatcher : IPhotinoUiDispatcher, IDisposable
             {
                 try
                 {
-                    callback();
+                    callback(state);
                     completion.TrySetResult();
                 }
                 catch (Exception ex)

@@ -4,9 +4,9 @@ namespace Photino.Blazor;
 
 internal sealed class PhotinoBlazorDispatcher : Dispatcher
 {
-    private readonly PhotinoSynchronizationContext _context;
+    private readonly PhotinoBlazorSynchronizationContext _context;
 
-    public PhotinoBlazorDispatcher(PhotinoSynchronizationContext context)
+    public PhotinoBlazorDispatcher(PhotinoBlazorSynchronizationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 

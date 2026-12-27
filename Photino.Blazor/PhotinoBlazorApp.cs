@@ -187,7 +187,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         JSComponentConfigurationStore? jsComponents = null)
     {
         PhotinoWindow? window = null;
-        PhotinoWindowServiceProvider? windowServices = null;
+        PhotinoBlazorWindowServiceProvider? windowServices = null;
         PhotinoWebViewManager? webViewManager = null;
         PhotinoBlazorWindow? blazorWindow = null;
 
@@ -222,15 +222,15 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
                 ? new RootComponentsCollection()
                 : new RootComponentsCollection(jsComponents);
 
-            var synchronizationContext = new PhotinoSynchronizationContext(new PhotinoUiDispatcher(Dispatcher));
+            var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(Dispatcher));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
 
-            var resourceHandler = new PhotinoWindowResourceHandler();
             var options = Services.GetRequiredService<IOptions<PhotinoBlazorOptions>>();
+            var appBaseUri = options.Value.AppBaseUri;
+            var windowBinding = new PhotinoBlazorWindowBinding(appBaseUri);
             var logger = CreateWindowLogger();
 
-            windowServices = new PhotinoWindowServiceProvider(Services, resourceHandler, options.Value.AppBaseUri);
-
+            windowServices = new PhotinoBlazorWindowServiceProvider(Services, windowBinding);
             webViewManager = new PhotinoWebViewManager(
                 window,
                 windowServices,
@@ -243,9 +243,9 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
             blazorWindow = new PhotinoBlazorWindow(window, webViewManager, rootComponents, windowServices, options.Value, logger);
             var createdWindow = blazorWindow;
 
-            resourceHandler.Handler = createdWindow;
+            windowBinding.Bind(createdWindow);
 
-            window.RegisterCustomSchemeHandler(options.Value.AppBaseUri.Scheme, createdWindow.HandleWebRequest);
+            window.RegisterCustomSchemeHandler(appBaseUri.Scheme, createdWindow.HandleWebRequest);
 
             bool windowsDisposed;
 
@@ -298,7 +298,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
     private void CleanupFailedWindowCreation(
         PhotinoBlazorWindow? blazorWindow,
         PhotinoWebViewManager? webViewManager,
-        PhotinoWindowServiceProvider? windowServices)
+        PhotinoBlazorWindowServiceProvider? windowServices)
     {
         try
         {

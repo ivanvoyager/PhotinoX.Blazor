@@ -6,8 +6,6 @@ using Microsoft.Extensions.Options;
 using Photino.Blazor;
 using Photino.NET;
 
-using PhotinoBlazorSynchronizationContext = Photino.Blazor.PhotinoSynchronizationContext;
-
 namespace PhotinoX.Blazor.Tests;
 
 [TestClass]
@@ -123,22 +121,10 @@ public sealed class PhotinoBlazorWindowResourceTests
     }
 
     [TestMethod]
-    public async Task HttpClient_DirectWindowHandler_UsesResourceSemantics()
-    {
-        using var fixture = new WindowFixture();
-        using var client = new HttpClient(new PhotinoHttpHandler(fixture.BlazorWindow, fixture.InnerHandler));
-
-        using var response = await client.GetAsync("app://localhost/missing.json");
-
-        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
-        Assert.AreEqual(0, fixture.InnerHandler.SendCount);
-    }
-
-    [TestMethod]
     public async Task HttpClient_RelativeRequestUri_IsPassedToInnerHandler()
     {
         using var fixture = new WindowFixture();
-        using var invoker = new HttpMessageInvoker(new PhotinoHttpHandler(fixture.ResourceHandler, fixture.InnerHandler));
+        using var invoker = new HttpMessageInvoker(new PhotinoHttpHandler(fixture.WindowBinding, fixture.InnerHandler));
 
         using var response = await invoker.SendAsync(
             new HttpRequestMessage(HttpMethod.Get, new Uri("relative/path", UriKind.Relative)),
@@ -183,7 +169,7 @@ public sealed class PhotinoBlazorWindowResourceTests
 
         await fixture.BlazorWindow.DisposeAsyncCore();
 
-        var stream = fixture.BlazorWindow.HandleWebRequest("app://localhost/existing.json", out var contentType);
+        var stream = fixture.BlazorWindow.HandleWebRequest(null, "app", "app://localhost/existing.json", out var contentType);
 
         Assert.IsNull(stream);
         Assert.IsNull(contentType);
@@ -194,7 +180,7 @@ public sealed class PhotinoBlazorWindowResourceTests
     {
         using var fixture = new WindowFixture();
 
-        using var stream = fixture.BlazorWindow.HandleWebRequest("app://localhost/missing-spa-route", out var contentType);
+        using var stream = fixture.BlazorWindow.HandleWebRequest(null, "app", "app://localhost/missing-spa-route", out var contentType);
 
         Assert.IsNotNull(stream);
         Assert.AreEqual("text/html", contentType);
@@ -203,7 +189,7 @@ public sealed class PhotinoBlazorWindowResourceTests
     }
 
     private static HttpClient CreateClient(WindowFixture fixture) =>
-        new(new PhotinoHttpHandler(fixture.ResourceHandler, fixture.InnerHandler));
+        new(new PhotinoHttpHandler(fixture.WindowBinding, fixture.InnerHandler));
 
     private sealed class WindowFixture : IDisposable
     {
@@ -223,8 +209,8 @@ public sealed class PhotinoBlazorWindowResourceTests
             Window = new PhotinoWindow();
 
             var options = Options.Create(new PhotinoBlazorOptions());
-            ResourceHandler = new PhotinoWindowResourceHandler();
-            var services = new PhotinoWindowServiceProvider(_rootServices, ResourceHandler, options.Value.AppBaseUri);
+            WindowBinding = new PhotinoBlazorWindowBinding(options.Value.AppBaseUri);
+            var services = new PhotinoBlazorWindowServiceProvider(_rootServices, WindowBinding);
             var synchronizationContext = new PhotinoBlazorSynchronizationContext(new PhotinoUiDispatcher(new PhotinoDispatcher()));
             var dispatcher = new PhotinoBlazorDispatcher(synchronizationContext);
             var logger = NullLogger<PhotinoBlazorWindow>.Instance;
@@ -238,7 +224,7 @@ public sealed class PhotinoBlazorWindowResourceTests
                 logger);
 
             BlazorWindow = new PhotinoBlazorWindow(Window, WebViewManager, RootComponents, services, options.Value, logger);
-            ResourceHandler.Handler = BlazorWindow;
+            WindowBinding.Bind(BlazorWindow);
         }
 
         public PhotinoWindow Window { get; }
@@ -249,7 +235,7 @@ public sealed class PhotinoBlazorWindowResourceTests
 
         public PhotinoBlazorWindow BlazorWindow { get; }
 
-        public PhotinoWindowResourceHandler ResourceHandler { get; }
+        public PhotinoBlazorWindowBinding WindowBinding { get; }
 
         public TrackingHttpMessageHandler InnerHandler { get; } = new();
 
