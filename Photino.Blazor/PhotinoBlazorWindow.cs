@@ -1,5 +1,7 @@
 ﻿using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 using Photino.NET;
@@ -302,18 +304,21 @@ public sealed partial class PhotinoBlazorWindow
 
     private async Task DisposeCoreAsync(TaskCompletionSource completion)
     {
+        Window.NavigationStarting -= OnNavigationStarting;
+        Window.NewWindowRequested -= OnNewWindowRequested;
+
+        var synchronizationContext = ((PhotinoBlazorDispatcher)WebViewManager.Dispatcher).RendererSynchronizationContext;
         Exception? failure = null;
+
+        // The closed handler runs on the dispatcher thread while the application run
+        // context is current. Starting Blazor disposal on its own synchronization context
+        // keeps continuations off the run context that becomes invalid when the native
+        // loop exits, and keeps JavaScript interop during disposal on our dispatcher so
+        // stopped message pumps fail it fast instead of leaving pending calls hanging.
 
         try
         {
-            Window.NavigationStarting -= OnNavigationStarting;
-            Window.NewWindowRequested -= OnNewWindowRequested;
-
-            // The closed handler runs on the dispatcher thread while the application run
-            // context is current. Clearing it for the synchronous start of the framework
-            // disposal keeps its internal awaits from capturing a context that is invalidated
-            // when the native loop exits.
-            await InvokeWithoutSynchronizationContext(WebViewManager.DisposeAsync).ConfigureAwait(false);
+            await synchronizationContext.InvokeAsync(() => WebViewManager.DisposeAsync().AsTask()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -322,14 +327,14 @@ public sealed partial class PhotinoBlazorWindow
 
         try
         {
-            await _services.DisposeAsync().ConfigureAwait(false);
+            await synchronizationContext.InvokeAsync(() => _services.DisposeAsync().AsTask()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             // Keep the failure that happened first; the service scope is released either way.
             failure = failure is null
                 ? ex
-                : new AggregateException($"Disposing the {typeof(PhotinoBlazorWindow).Name} failed.", failure, ex);
+                : new AggregateException($"Disposing the {nameof(PhotinoBlazorWindow)} failed.", failure, ex);
         }
 
         if (failure is null)
@@ -339,7 +344,7 @@ public sealed partial class PhotinoBlazorWindow
         }
 
         // Logged once here; the application only observes the disposal task.
-        _logger.LogError(failure, "Error disposing the Photino Blazor window.");
+        _logger.LogError(failure, "Error disposing the {TypeName}.", nameof(PhotinoBlazorWindow));
         completion.SetException(failure);
     }
 
@@ -369,5 +374,12 @@ public sealed partial class PhotinoBlazorWindow
             _areRootComponentsAttached = false;
             throw;
         }
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowRootComponentsNotConfigured()
+    {
+        throw new InvalidOperationException("At least one root component must be configured before starting the Blazor content.");
     }
 }

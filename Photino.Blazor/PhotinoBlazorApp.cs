@@ -330,7 +330,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            CreateWindowLogger().LogError(ex, "Error cleaning up after the creation of a Blazor window failed.");
+            CreateWindowLogger().LogError(ex, "Error cleaning up after the creation of a {TypeName} failed.", nameof(PhotinoBlazorWindow));
         }
     }
 
@@ -609,7 +609,7 @@ public sealed partial class PhotinoBlazorApp : IDisposable, IAsyncDisposable
         else if (exceptions.Count == 1)
             completion.SetException(exceptions[0]);
         else
-            completion.SetException(new AggregateException($"Disposing the {typeof(PhotinoBlazorApp).Name} failed.", exceptions));
+            completion.SetException(new AggregateException($"Disposing the {nameof(PhotinoBlazorApp)} failed.", exceptions));
     }
 
     /// <summary>

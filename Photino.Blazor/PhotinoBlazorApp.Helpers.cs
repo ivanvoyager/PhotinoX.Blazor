@@ -43,13 +43,13 @@ partial class PhotinoBlazorApp
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowApplicationAlreadyRunning()
     {
-        throw new InvalidOperationException($"The {typeof(PhotinoBlazorApp).Name} is already running.");
+        throw new InvalidOperationException($"The {nameof(PhotinoBlazorApp)} is already running.");
     }
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowApplicationCannotDisposeWhileRunning()
     {
-        throw new InvalidOperationException($"The {typeof(PhotinoBlazorApp).Name} cannot be disposed while it is running.");
+        throw new InvalidOperationException($"The {nameof(PhotinoBlazorApp)} cannot be disposed while it is running.");
     }
 }

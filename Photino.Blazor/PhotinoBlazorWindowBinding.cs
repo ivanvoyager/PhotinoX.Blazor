@@ -69,6 +69,6 @@ internal sealed class PhotinoBlazorWindowBinding
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowBindingAlreadySet()
     {
-        throw new InvalidOperationException($"The {typeof(PhotinoBlazorWindow).Name} binding is already set.");
+        throw new InvalidOperationException($"The {nameof(PhotinoBlazorWindow)} binding is already set.");
     }
 }

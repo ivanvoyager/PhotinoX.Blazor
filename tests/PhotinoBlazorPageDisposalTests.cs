@@ -40,7 +40,7 @@ public sealed class PhotinoBlazorPageDisposalTests
         StringAssert.Contains(notifications[0].Message, "component failure");
 
         // The failure is not swallowed: window disposal reports it with the original exception object.
-        var disposalFailures = Errors(log, "Error disposing the Photino Blazor window.");
+        var disposalFailures = Errors(log, "Error disposing the PhotinoBlazorWindow.");
         Assert.AreEqual(1, disposalFailures.Count);
         Assert.AreSame(failure, disposalFailures[0].Exception);
     }
@@ -104,7 +104,7 @@ public sealed class PhotinoBlazorPageDisposalTests
         Assert.AreEqual(1, notifications.Count);
         StringAssert.Contains(notifications[0].Message, "sync component failure");
 
-        var disposalFailures = Errors(log, "Error disposing the Photino Blazor window.");
+        var disposalFailures = Errors(log, "Error disposing the PhotinoBlazorWindow.");
         Assert.AreEqual(1, disposalFailures.Count);
         Assert.AreSame(failure, disposalFailures[0].Exception);
     }
@@ -138,7 +138,7 @@ public sealed class PhotinoBlazorPageDisposalTests
         Assert.AreEqual(1, notifications.Count);
         StringAssert.Contains(notifications[0].Message, "Exceptions were encountered while disposing components.");
 
-        var disposalFailures = Errors(log, "Error disposing the Photino Blazor window.");
+        var disposalFailures = Errors(log, "Error disposing the PhotinoBlazorWindow.");
         Assert.AreEqual(1, disposalFailures.Count);
         Assert.AreSame(failure, disposalFailures[0].Exception);
     }
@@ -236,7 +236,7 @@ public sealed class PhotinoBlazorPageDisposalTests
         Assert.AreEqual("component failure", failure.InnerExceptions[0].Message);
         Assert.AreEqual("service disposal failed", failure.InnerExceptions[1].Message);
 
-        var disposalFailures = Errors(log, "Error disposing the Photino Blazor window.");
+        var disposalFailures = Errors(log, "Error disposing the PhotinoBlazorWindow.");
         Assert.AreEqual(1, disposalFailures.Count);
         Assert.AreSame(failure, disposalFailures[0].Exception);
     }

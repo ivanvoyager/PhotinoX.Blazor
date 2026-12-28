@@ -16,7 +16,7 @@ internal sealed class PhotinoBlazorWindowScopeContext
     /// </summary>
     /// <exception cref="InvalidOperationException">Thrown when the context has not been configured.</exception>
     internal PhotinoBlazorWindowBinding WindowBinding =>
-        _windowBinding ?? throw new InvalidOperationException($"The {typeof(PhotinoBlazorWindowScopeContext).Name} has not been configured.");
+        _windowBinding ?? throw new InvalidOperationException($"The {nameof(PhotinoBlazorWindowScopeContext)} has not been configured.");
 
     /// <summary>
     /// Associates the context with the window binding.

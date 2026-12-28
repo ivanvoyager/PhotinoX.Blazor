@@ -200,20 +200,32 @@ public sealed class PhotinoBlazorSynchronizationContextTests
     }
 
     [TestMethod]
-    public void InvokeWithoutSynchronizationContext_DoesNotCaptureAmbientContext()
+    public void InvokeAsync_FuncTask_UsesContextInsteadOfAmbientContext()
     {
         var previous = SynchronizationContext.Current;
-        var context = new CountingSynchronizationContext();
-        SynchronizationContext.SetSynchronizationContext(context);
+        var ambient = new CountingSynchronizationContext();
+        var target = new PhotinoBlazorSynchronizationContext(new RejectingUiDispatcher());
+        SynchronizationContext.SetSynchronizationContext(ambient);
 
         try
         {
-            PhotinoBlazorWindow.InvokeWithoutSynchronizationContext(static async () =>
-            {
-                await Task.Yield();
-            }).AsTask().WaitAsync(s_timeout).GetAwaiter().GetResult();
+            SynchronizationContext? startup = null;
+            SynchronizationContext? afterYield = null;
 
-            Assert.AreEqual(0, context.PostCount);
+            var operation = target.InvokeAsync(async () =>
+            {
+                startup = SynchronizationContext.Current;
+                await Task.Yield();
+                afterYield = SynchronizationContext.Current;
+            });
+
+            Assert.AreSame(ambient, SynchronizationContext.Current);
+
+            operation.WaitAsync(s_timeout).GetAwaiter().GetResult();
+
+            Assert.AreSame(target, startup);
+            Assert.AreSame(target, afterYield);
+            Assert.AreEqual(0, ambient.PostCount);
         }
         finally
         {

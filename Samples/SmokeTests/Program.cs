@@ -243,7 +243,7 @@ internal static class Program
         Check(
             "Window disposal error logged with component exception",
             errors.Any(static entry =>
-                entry.Message.Contains("Error disposing the Photino Blazor window.", StringComparison.Ordinal) &&
+                entry.Message.Contains("Error disposing the PhotinoBlazorWindow.", StringComparison.Ordinal) &&
                 entry.Exception is InvalidOperationException { Message: "smoke component dispose failure" }));
     }
 }

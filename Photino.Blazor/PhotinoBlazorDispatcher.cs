@@ -14,6 +14,11 @@ internal sealed class PhotinoBlazorDispatcher : Dispatcher
         _context.UnhandledException += (_, e) => OnUnhandledException(e);
     }
 
+    /// <summary>
+    /// Gets the Blazor synchronization context managed by this dispatcher.
+    /// </summary>
+    internal PhotinoBlazorSynchronizationContext RendererSynchronizationContext => _context;
+
     public override bool CheckAccess() => SynchronizationContext.Current == _context;
 
     public override Task InvokeAsync(Action workItem)

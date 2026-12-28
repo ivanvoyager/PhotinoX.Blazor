@@ -199,7 +199,7 @@ public sealed partial class PhotinoBlazorAppBuilder
         }
         catch (Exception ex)
         {
-            TraceSafeDisposeFailure($"Exception during cleanup after {typeof(PhotinoBlazorApp).Name} build failure", ex);
+            TraceSafeDisposeFailure($"Exception during cleanup after {nameof(PhotinoBlazorApp)} build failure", ex);
         }
 
         try
@@ -208,7 +208,7 @@ public sealed partial class PhotinoBlazorAppBuilder
         }
         catch (Exception ex)
         {
-            TraceSafeDisposeFailure($"Exception during registration reset after {typeof(PhotinoBlazorApp).Name} build failure", ex);
+            TraceSafeDisposeFailure($"Exception during registration reset after {nameof(PhotinoBlazorApp)} build failure", ex);
         }
 
         static void TraceSafeDisposeFailure(string message, Exception exception)
